@@ -29,17 +29,18 @@ depends on the order of the episodes; its last point does not.
 The figure
 ----------
 
-One panel per KPI, in two rows of three, each titled with the KPI and ``n``, the
-number of episodes it has indices for; its x axis runs from the first episode
-to the ``n``-th, with half an episode on each side; the y
-axis, the median of the total index, runs from 0 to 1 in every panel. In each
-panel, one line per parameter, named in the legend by its symbol in the sweep's
-grids (D and T for the time-distance clustering, R, T, I and C for Cellsearch),
-solid, in a colour of its own (:data:`LINE_COLORS`: the reference palette's
-categorical blue, orange, aqua and yellow, which pass its validator on white
-and for colour-blind readers; aqua and yellow are under 3:1 against it, hence
-the legend), with a small marker on each point so that a single episode still
-shows.
+One panel per KPI, in two rows of three, each titled on one line with the KPI
+and ``n``, the number of episodes it has indices for
+(``Thunderstorms (n = 30)``); its x axis runs from the first episode to the
+``n``-th, with half an episode on each side; the y axis, the median of the total
+index, runs from 0 to 1 in every panel. In each panel, one line per parameter,
+named in the legend by its symbol in the sweep's grids (D and T for the
+time-distance clustering, D1, T1, D2 and T2 for the two-phase one, R, T, I and C for
+Cellsearch), solid, in a colour of
+its own (:data:`LINE_COLORS`: Okabe and Ito's colours in their order for lines,
+orange, sky blue, bluish green and blue, made for colour-blind readers; orange
+and sky blue are under 3:1 against white, hence the legend), with a small marker
+on each point so that a single episode still shows.
 
 Behind each line, a band of its own colour, pale (:data:`BAND_ALPHA`), spans
 the panel at the last value ± :data:`BAND` (cut at 0 and 1): from where the
@@ -52,7 +53,7 @@ the bar chart; ``--language`` is ``en`` (default) or ``ca``.
 The file
 --------
 
-A PNG (lossless), 16 cm wide by :data:`HEIGHT_CM` cm at 600 dpi (3780 × 2362 px),
+A PNG (lossless), 16 cm wide by :data:`HEIGHT_CM` cm at 600 dpi (3780 × 1724 px),
 on white, written to ``--output`` or beside the input as
 ``<input>_convergence.png``.
 """
@@ -93,14 +94,15 @@ LABELS = {
 }
 
 #: Each parameter's line colour, in the file's order of the parameters.
-LINE_COLORS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]
+LINE_COLORS = sobol_chart.LINES
 
 #: The band around each curve's last value: its half-width and its opacity.
 BAND = 0.025
 BAND_ALPHA = 0.15
 
-#: The figure's height; the width and resolution are the bar chart's.
-HEIGHT_CM = 10.0
+#: The figure's height: three, with one caption of two lines and the space between them, fit
+#: in 24.5 cm (Jaume); the width and resolution are the bar chart's.
+HEIGHT_CM = 7.3
 HEIGHT_PX = round(HEIGHT_CM / 2.54 * DPI)
 
 
@@ -140,7 +142,7 @@ def chart(indices: pd.DataFrame, language: str = "en") -> Figure:
                 ax.plot(frame.index.to_list(), frame[name].to_list(), color=LINE_COLORS[p],
                         linewidth=1.0, marker="o", markersize=1.5, zorder=2)
             kpi_name = sobol_chart.LABELS[language][kpi].replace("\n", " ")
-            ax.set_title(f"{kpi_name}\nn = {len(frame)}")
+            ax.set_title(f"{kpi_name} (n = {len(frame)})")
             ax.set_xlim(0.5, max(len(frame), 1) + 0.5)
             ax.set_ylim(0.0, 1.0)
             ax.xaxis.set_major_locator(MaxNLocator(integer=True))

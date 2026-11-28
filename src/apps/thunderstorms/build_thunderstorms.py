@@ -10,6 +10,9 @@
     python3 -m src.apps.thunderstorms.build_thunderstorms \\
         --provider FMI --from 2018-07-01 --to 2018-08-01 \\
         --algorithm time_distance_galanaki [--max-distance 10] ...
+    python3 -m src.apps.thunderstorms.build_thunderstorms \\
+        --provider FMI --from 2018-07-01 --to 2018-08-01 \\
+        --algorithm time_distance_hayward [--storm-distance 37] ...
 
 One run is one :class:`~src.data_model.thunderstorm.ThunderstormExperiment`:
 the provider, the period, the stroke filter, the algorithm and its complete
@@ -18,8 +21,8 @@ The algorithm itself lives in :mod:`gisfire_algorithms.thunderstorm`; this
 module reads the strokes (:mod:`src.apps.thunderstorms.readers`), runs it and
 stores the result (:mod:`src.apps.thunderstorms.writers`).
 
-Only **cloud-to-ground strokes** are read, as in the articles of both
-algorithms, unless ``--include-cloud-strokes`` is given; the experiment's
+Only **cloud-to-ground strokes** are read, as in the articles of Cellsearch
+and the time-distance clustering, unless ``--include-cloud-strokes`` is given; the experiment's
 ``lightning_filter`` records which (``{"cloud_to_ground": true}`` for ground
 strokes only), so the two runs are two experiments (see
 :mod:`src.apps.thunderstorms.readers`).
@@ -53,8 +56,10 @@ How a run goes
 2. The experiment is inserted ``running`` and committed.
 3. The strokes are streamed in time order and cut into **pieces** at quiet
    gaps longer than the algorithm's gap (Cellsearch: T, which closes every
-   cell; time-distance: T, across which no flash is linked; so the result is
-   the same as one run over everything). Each piece is
+   cell; time-distance: T, across which no flash is linked; two-phase
+   time-distance: the longer of T1 and T2, across which no cluster takes a
+   flash and no two centroids are linked; so the result is the same as one run
+   over everything). Each piece is
    clustered, carrying the label counter, its storms with no zone flash are
    left out (but with ``--all-storms``), and it is written and committed on
    its own, so a period of years needs neither the memory nor the transaction
@@ -82,6 +87,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import functools
 import logging
 import os
 import sys
@@ -108,7 +114,9 @@ from gisfire_algorithms.thunderstorm import CELLSEARCH_ALGORITHM
 from gisfire_algorithms.thunderstorm import CellsearchParameters
 from gisfire_algorithms.thunderstorm import Strokes
 from gisfire_algorithms.thunderstorm import TIME_DISTANCE_ALGORITHM
+from gisfire_algorithms.thunderstorm import TIME_DISTANCE_HAYWARD_ALGORITHM
 from gisfire_algorithms.thunderstorm import TimeDistanceParameters
+from gisfire_algorithms.thunderstorm import TwoPhaseParameters
 from gisfire_algorithms.thunderstorm import cell_area_km2
 from gisfire_algorithms.thunderstorm import cellsearch
 from gisfire_algorithms.thunderstorm import discard_by_error
@@ -116,6 +124,7 @@ from gisfire_algorithms.thunderstorm import merge_summaries
 from gisfire_algorithms.thunderstorm import split_at_gaps
 from gisfire_algorithms.thunderstorm import strokes_to_flashes
 from gisfire_algorithms.thunderstorm import time_distance
+from gisfire_algorithms.thunderstorm import two_phase_time_distance
 from src.apps.imports import common
 from src.apps.thunderstorms import writers
 from src.apps.thunderstorms.readers import READERS
@@ -298,14 +307,17 @@ def cellsearch_active(strokes: Strokes, params: CellsearchParameters) -> bool:
 # Time-distance clustering (Galanaki et al. 2018)
 # --------------------------------------------------------------------------
 
-def run_time_distance(strokes: Strokes, params: TimeDistanceParameters, first_label: int) -> Piece:
+def run_time_distance(strokes: Strokes, params: Any, first_label: int,
+                      core: Callable[..., Any] = time_distance) -> Piece:
     """Time-distance clustering over one piece: strokes → flashes → clusters.
 
     Every stroke of a flash in a kept cluster is linked; the hull is drawn over
-    the flashes' representative strokes, and the area is the hull's.
+    the flashes' representative strokes, and the area is the hull's. ``core`` is
+    the algorithm's function: ``time_distance`` (Galanaki), or
+    ``two_phase_time_distance`` (Hayward), which returns the same result.
     """
     flashes = strokes_to_flashes(strokes)
-    result = time_distance(flashes, params, first_label=first_label)
+    result = core(flashes, params, first_label=first_label)
     kept = result.kept_flash_mask()
     index = np.flatnonzero(kept)
     labels, sizes = np.unique(result.label[index], return_counts=True)
@@ -359,6 +371,26 @@ ALGORITHMS: dict[str, Algorithm] = {
             "max_time_difference_min": "T, the largest time difference between two linked "
                                        "flashes, in minutes",
             "min_flashes": "N_min: clusters with fewer flashes are not stored",
+            "srid": "EPSG code of the projected CRS (metres) the algorithm works in",
+        },
+    ),
+    "time_distance_hayward": Algorithm(
+        name=TIME_DISTANCE_HAYWARD_ALGORITHM,
+        parameters=TwoPhaseParameters,
+        run=functools.partial(run_time_distance, core=two_phase_time_distance),
+        gap_s=lambda params: max(params.cluster_time_difference_min,
+                                 params.storm_time_difference_min) * 60.0,
+        active=lambda strokes, params: len(strokes) > 0,
+        flag_help={
+            "cluster_distance_km": "D1, the largest distance from a cluster's seed or centroid "
+                                   "to a flash that joins it, in km",
+            "cluster_time_difference_min": "T1, the largest time difference from a cluster's "
+                                           "seed or centroid to a flash that joins it, in minutes",
+            "storm_distance_km": "D2, the largest distance between two linked cluster "
+                                 "centroids, in km",
+            "storm_time_difference_min": "T2, the largest time difference between two linked "
+                                         "cluster centroids, in minutes",
+            "min_flashes": "N_min: thunderstorms with fewer flashes are not stored",
             "srid": "EPSG code of the projected CRS (metres) the algorithm works in",
         },
     ),

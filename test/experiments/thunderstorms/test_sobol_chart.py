@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from matplotlib import font_manager
+from matplotlib.colors import to_hex
 
 from gisfire_experiments.thunderstorms import sobol_chart as chart
 from gisfire_experiments.thunderstorms.sobol_indices import SUMMARY_COLUMNS
@@ -69,6 +70,20 @@ def test_each_bar_stacks_the_first_order_index_and_the_interactions():
         assert heights(interaction) == pytest.approx([0.2, 0.2])
         assert [patch.get_y() for patch in interaction] == pytest.approx(expected_first)
         assert [label.get_text() for label in ax.get_xticklabels()] == ["D", "T"]
+        assert {to_hex(patch.get_facecolor()) for patch in first} == {"#0072b2"}
+        assert {to_hex(patch.get_facecolor()) for patch in interaction} == {"#e69f00"}
+
+
+def test_the_categories_take_okabe_and_ito_s_colours_in_jaume_s_orders():
+    orange, sky_blue, bluish_green, yellow = "#E69F00", "#56B4E9", "#009E73", "#F0E442"
+    blue, vermillion, reddish_purple = "#0072B2", "#D55E00", "#CC79A7"
+    assert chart.LINES == [orange, sky_blue, bluish_green, blue, vermillion, reddish_purple,
+                           yellow]
+    assert chart.LINES_ON_BLUE == [orange, bluish_green, vermillion, reddish_purple, yellow]
+    assert chart.STACKED == [blue, orange, bluish_green]
+    assert chart.BLUES == ["#f7fbff", "#deebf7", "#c6dbef", "#9ecae1", "#6baed6", "#4292c6",
+                           "#2171b5", "#08519c", "#08306b"]
+    assert (chart.COLORS["first_order"], chart.COLORS["interaction"]) == (blue, orange)
 
 
 def test_the_whiskers_span_the_iqr_of_the_total_index():

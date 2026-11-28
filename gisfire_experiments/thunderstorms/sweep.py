@@ -17,10 +17,13 @@
     python3 -m gisfire_experiments.thunderstorms.sweep --algorithm time_distance_galanaki \\
         --sensitivity --provider FMI --periods fmi_2018_extract.csv \\
         --d 2 4 6 8 10 12 14 16 20 --t 2 4 6 8 10 12 15 20 30
+    python3 -m gisfire_experiments.thunderstorms.sweep --algorithm time_distance_hayward \\
+        --sensitivity --provider FMI --periods fmi_2018_extract.csv
 
 ``--algorithm`` chooses the algorithm, by its name in the thunderstorm builder:
-Cellsearch (``cellsearch_tuomi_larjavaara``, the default) or the time-distance
-clustering (``time_distance_galanaki``). Both analyses run its grid of
+Cellsearch (``cellsearch_tuomi_larjavaara``, the default), the time-distance
+clustering (``time_distance_galanaki``) or the two-phase time-distance
+clustering (``time_distance_hayward``). Both analyses run its grid of
 parameters (below) over the period; one of ``--sensitivity`` and ``--time`` is
 required:
 
@@ -29,9 +32,9 @@ required:
   `Sensitivity analysis`_). With ``--gap`` it also runs every combination on
   copies of the period with its flashes' times shuffled (see `Shuffled runs`_).
 * ``--time`` writes nothing to the database: it reads the strokes once and
-  times the algorithm's own function (``cellsearch()`` or ``time_distance()``)
-  on every combination ``--iterations`` times (default 10), and writes the time
-  statistics (see `Time analysis`_).
+  times the algorithm's own function (``cellsearch()``, ``time_distance()`` or
+  ``two_phase_time_distance()``) on every combination ``--iterations`` times
+  (default 10), and writes the time statistics (see `Time analysis`_).
 
 The grids
 ---------
@@ -44,15 +47,19 @@ last one changing fastest:
   (:data:`FIXED`), Cellsearch's default, so that the statistics of both
   algorithms mean the same: with the algorithm's own default of 1, every flash
   would be in a thunderstorm.
+* Two-phase time-distance: D1, T1, D2 and T2, 6 × 6 × 6 × 6 = 1,296
+  combinations. D1 and T1 take the time-distance clustering's lists of D and T,
+  and D2 and T2 twice them; N_min is its default, 10.
 
 The other parameters keep their defaults (Cellsearch's E_max and N_min); the
 CRS is the provider's. Only cloud-to-ground strokes are clustered, the
-builder's default, as in both articles.
+builder's default, as in the Cellsearch and time-distance articles.
 
 Values can be added to the lists from the command line, with one flag per
 symbol in lower case, each followed by its values: ``--d`` and ``--t`` for the
-time-distance clustering, ``--r``, ``--t``, ``--i`` and ``--c`` for Cellsearch
-(``off`` is C off), for example ``--d 2 4 6 --t 2 4``. Each list becomes its
+time-distance clustering, ``--d1``, ``--t1``, ``--d2`` and ``--t2`` for the
+two-phase one, ``--r``, ``--t``, ``--i`` and ``--c`` for Cellsearch (``off`` is
+C off), for example ``--d 2 4 6 --t 2 4``. Each list becomes its
 values and the flag's, sorted ascending (C off first) without repeats
 (:func:`grid_lists`), and the grid every combination of them, the new values
 with the old ones included: still one complete grid, as the Sobol indices
@@ -65,6 +72,7 @@ without them writes the lists' grid alone. They do not go with ``--defaults``.
 ``--defaults`` runs one combination instead of the grid: the algorithm's
 defaults, its recommended values, with the :data:`FIXED` ones (Cellsearch: R
 15 km, T 15 min, I 20, C off, N_min 10; time-distance: D 10 km, T 16 min, N_min
+10; two-phase time-distance: D1 14.5 km, T1 38 min, D2 37 km, T2 42 min, N_min
 10). Its files are named with ``_defaults`` after the algorithm, so they never
 take the place of the grid's (see :func:`csv_filename`).
 
@@ -116,13 +124,15 @@ experiment's columns. The margins hold no zone flash (an episode is ringed by
 G with none), so an episode's ``flashes_clustered`` plus
 ``flashes_discarded_error`` is the episodes file's ``flashes``. Two episodes less
 than two margins apart would share the strokes in between; with the episodes of
-a G of a few hours they cannot.
+a G of a few hours they cannot. The margin is the same for every algorithm,
+although the two-phase clustering's grid reaches a T2 of 120 min: a storm
+linked across a margin may be cut, which the builder detects and warns about.
 
 Statistics
 ----------
 
 They follow rule 2 of :doc:`/algorithms/thunderstorm_rules`. They are counted
-in **flashes**, the units both algorithms cluster, and in **zone flashes**: a
+in **flashes**, the units the algorithms cluster, and in **zone flashes**: a
 flash with any of its strokes within 50 km of the network's nominal region. A
 thunderstorm counts when it has a zone flash; its **time** comes from all its
 flashes, and everything else from its zone flashes only.
@@ -131,14 +141,14 @@ flashes, and everything else from its zone flashes only.
   with a zone flash).
 * ``flashes_discarded_error``: zone flashes discarded before clustering, their
   location error being E_max or more. They are in no other column. Always 0
-  for the time-distance clustering, which discards none.
+  for the time-distance clusterings, which discard none.
 * ``flashes_clustered``: the zone flashes clustered, after E_max.
 * ``flashes_isolated``, ``isolated_pct``: the clustered zone flashes in no
   thunderstorm (in cells smaller than N_min), and their share of
   ``flashes_clustered``.
 * ``density_median_per_100km2``: the median over the thunderstorms of
   ``100 · zone flashes / area``, the area being that of the zone flashes'
-  concave hull (with the builder's hull settings), for both algorithms. It is
+  concave hull (with the builder's hull settings), for every algorithm. It is
   not the stored ``thunderstorm.area``, which is the whole storm's (for
   Cellsearch its article's ``12·√det Σ``).
 * ``diameter_median_km``, ``diameter_p90_km``: the median and the 90th
@@ -304,10 +314,12 @@ import src.settings  # noqa: F401  (imported for the side effect of loading .env
 from gisfire_algorithms.thunderstorm import CellsearchParameters
 from gisfire_algorithms.thunderstorm import Flashes
 from gisfire_algorithms.thunderstorm import Strokes
+from gisfire_algorithms.thunderstorm import TwoPhaseParameters
 from gisfire_algorithms.thunderstorm import cellsearch
 from gisfire_algorithms.thunderstorm import discard_by_error
 from gisfire_algorithms.thunderstorm import strokes_to_flashes
 from gisfire_algorithms.thunderstorm import time_distance
+from gisfire_algorithms.thunderstorm import two_phase_time_distance
 from src.apps.imports import common
 from src.apps.thunderstorms import writers
 from src.apps.thunderstorms.build_thunderstorms import ALGORITHMS
@@ -345,6 +357,14 @@ MAX_DISTANCES_KM = [5, 10, 15, 20, 25, 30]
 #: T, the time-distance clustering's largest time difference between linked flashes, in minutes.
 MAX_TIME_DIFFERENCES_MIN = [5, 10, 15, 20, 30, 60]
 
+#: D2, the two-phase clustering's largest distance between linked centroids, in km: twice
+#: the D list, which its D1 takes.
+STORM_DISTANCES_KM = [2 * d for d in MAX_DISTANCES_KM]
+
+#: T2, the two-phase clustering's largest time difference between linked centroids, in
+#: minutes: twice the T list, which its T1 takes.
+STORM_TIME_DIFFERENCES_MIN = [2 * t for t in MAX_TIME_DIFFERENCES_MIN]
+
 #: The parameters swept, by algorithm: for each field, its symbol and unit in the
 #: log and its values. The grid is every combination, the last field changing fastest.
 GRIDS: dict[str, dict[str, tuple[str, str, list[Any]]]] = {
@@ -358,13 +378,21 @@ GRIDS: dict[str, dict[str, tuple[str, str, list[Any]]]] = {
         "max_distance_km": ("D", "km", MAX_DISTANCES_KM),
         "max_time_difference_min": ("T", "min", MAX_TIME_DIFFERENCES_MIN),
     },
+    "time_distance_hayward": {
+        "cluster_distance_km": ("D1", "km", MAX_DISTANCES_KM),
+        "cluster_time_difference_min": ("T1", "min", MAX_TIME_DIFFERENCES_MIN),
+        "storm_distance_km": ("D2", "km", STORM_DISTANCES_KM),
+        "storm_time_difference_min": ("T2", "min", STORM_TIME_DIFFERENCES_MIN),
+    },
 }
 
 #: The parameters fixed in every combination, by algorithm; the others keep their
-#: defaults. The time-distance clustering's N_min is Cellsearch's default, 10.
+#: defaults. The time-distance clustering's N_min is Cellsearch's default, 10 (the
+#: two-phase clustering's own default).
 FIXED: dict[str, dict[str, Any]] = {
     "cellsearch_tuomi_larjavaara": {},
     "time_distance_galanaki": {"min_flashes": 10},
+    "time_distance_hayward": {},
 }
 
 #: How many timed runs of each combination ``--time`` makes by default.
@@ -820,8 +848,13 @@ def read_flashes(engine: Engine, data_provider_id: int, provider: str,
 
 
 def _core(parameters: Any) -> Any:
-    """The algorithm's own function: ``cellsearch`` or ``time_distance``."""
-    return cellsearch if isinstance(parameters, CellsearchParameters) else time_distance
+    """The algorithm's own function: ``cellsearch``, ``time_distance`` or
+    ``two_phase_time_distance``."""
+    if isinstance(parameters, CellsearchParameters):
+        return cellsearch
+    if isinstance(parameters, TwoPhaseParameters):
+        return two_phase_time_distance
+    return time_distance
 
 
 def time_runs(flashes: Flashes, grid: list[Any], iterations: int,

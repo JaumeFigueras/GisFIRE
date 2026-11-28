@@ -80,8 +80,8 @@ def test_an_episode_left_out_of_one_kpi_is_left_out_of_its_curve_only():
     assert diameter["max_distance_km"].tolist() == pytest.approx([0.2, 0.3, 0.4])
     assert len(convergence.running_medians(data, "thunderstorms")) == 4
     figure = convergence.chart(data)
-    titles = [ax.get_title().splitlines()[-1] for ax in figure.axes]
-    assert titles == ["n = 4", "n = 4", "n = 4", "n = 3", "n = 4", "n = 4"]
+    titles = [ax.get_title().rsplit(" (", 1)[-1] for ax in figure.axes]
+    assert titles == ["n = 4)", "n = 4)", "n = 4)", "n = 3)", "n = 4)", "n = 4)"]
     assert figure.axes[3].lines[0].get_xdata().tolist() == [1, 2, 3]
 
 
@@ -114,10 +114,10 @@ def test_six_panels_in_two_rows_in_the_kpi_order_sharing_a_0_to_1_axis():
     axes = figure.axes
     assert len(axes) == 6
     assert [ax.get_subplotspec().rowspan.start for ax in axes] == [0, 0, 0, 1, 1, 1]
-    assert [ax.get_title().splitlines()[0] for ax in axes] == [
-        "Thunderstorms", "Isolated flashes (%)", "Density (median)", "Diameter (median)",
-        "Diameter (P90)", "Duration (median)"]
-    assert all(ax.get_title().splitlines()[-1] == "n = 4" for ax in axes)
+    # One line each: the KPI and n.
+    assert [ax.get_title() for ax in axes] == [
+        "Thunderstorms (n = 4)", "Isolated flashes (%) (n = 4)", "Density (median) (n = 4)",
+        "Diameter (median) (n = 4)", "Diameter (P90) (n = 4)", "Duration (median) (n = 4)"]
     assert all(ax.get_ylim() == (0.0, 1.0) for ax in axes)
     # From the first episode to the last, with half an episode on each side (no 0).
     assert all(ax.get_xlim() == (0.5, 4.5) for ax in axes)
@@ -133,8 +133,8 @@ def test_each_panel_draws_the_running_median_of_each_parameter():
         assert distance.get_xdata().tolist() == [1, 2, 3, 4]
         assert distance.get_ydata().tolist() == pytest.approx([0.2, 0.4, 0.4, 0.5])
         assert time.get_ydata().tolist() == pytest.approx([0.9, 0.5, 0.5, 0.4])
-        assert (distance.get_color(), distance.get_linestyle()) == ("#2a78d6", "-")
-        assert (time.get_color(), time.get_linestyle()) == ("#eb6834", "-")
+        assert (distance.get_color(), distance.get_linestyle()) == ("#E69F00", "-")
+        assert (time.get_color(), time.get_linestyle()) == ("#56B4E9", "-")
         assert distance.get_marker() == time.get_marker() == "o"
 
 
@@ -142,7 +142,7 @@ def test_four_parameters_have_four_colours_all_solid():
     totals = {name: [0.1 * (p + 1)] * 4 for p, name in enumerate(CELLSEARCH)}
     figure = convergence.chart(per_episode(totals=totals))
     lines = figure.axes[0].lines
-    assert [line.get_color() for line in lines] == ["#2a78d6", "#eb6834", "#1baf7a", "#eda100"]
+    assert [line.get_color() for line in lines] == ["#E69F00", "#56B4E9", "#009E73", "#0072B2"]
     assert [line.get_linestyle() for line in lines] == ["-"] * 4
     assert [text.get_text() for text in figure.legends[0].get_texts()] == [
         "R", "T", "I", "C", convergence.LABELS["en"]["band"]]
@@ -156,8 +156,8 @@ def test_a_band_of_plus_minus_0_025_around_each_last_value_behind_its_line():
         assert y_span(ax, distance) == pytest.approx((0.475, 0.525))
         assert y_span(ax, time) == pytest.approx((0.375, 0.425))
         assert x_span(ax, distance) == pytest.approx((0.0, 1.0))
-        assert distance.get_facecolor() == pytest.approx(to_rgba("#2a78d6", convergence.BAND_ALPHA))
-        assert time.get_facecolor() == pytest.approx(to_rgba("#eb6834", convergence.BAND_ALPHA))
+        assert distance.get_facecolor() == pytest.approx(to_rgba("#E69F00", convergence.BAND_ALPHA))
+        assert time.get_facecolor() == pytest.approx(to_rgba("#56B4E9", convergence.BAND_ALPHA))
         assert distance.get_zorder() < ax.lines[0].get_zorder()
 
 
@@ -178,15 +178,15 @@ def test_the_legend_names_the_parameters_and_the_band():
 def test_a_kpi_without_episodes_draws_an_empty_panel_with_n_0():
     data = per_episode()
     ax = convergence.chart(data[data.statistic != "duration_median_min"]).axes[-1]
-    assert ax.get_title().splitlines()[-1] == "n = 0"
+    assert ax.get_title() == "Duration (median) (n = 0)"
     assert (len(ax.lines), len(ax.patches)) == (0, 0)
 
 
 def test_the_labels_can_be_catalan():
     figure = convergence.chart(per_episode(), language="ca")
-    assert [ax.get_title().splitlines()[0] for ax in figure.axes] == [
-        "Tempestes", "Llamps aïllats (%)", "Densitat (mediana)", "Diàmetre (mediana)",
-        "Diàmetre (P90)", "Durada (mediana)"]
+    assert [ax.get_title() for ax in figure.axes] == [
+        "Tempestes (n = 4)", "Llamps aïllats (%) (n = 4)", "Densitat (mediana) (n = 4)",
+        "Diàmetre (mediana) (n = 4)", "Diàmetre (P90) (n = 4)", "Durada (mediana) (n = 4)"]
     assert figure.axes[0].get_ylabel() == convergence.LABELS["ca"]["y"]
     assert figure.axes[3].get_xlabel() == "Episodis"
     assert [text.get_text() for text in figure.legends[0].get_texts()][-1] == \
@@ -215,13 +215,13 @@ def png_size(path) -> tuple[int, int, float]:
     return width, height, per_metre * 0.0254
 
 
-def test_the_png_is_16_by_10_cm_at_600_dpi(tmp_path):
+def test_the_png_is_16_by_7_3_cm_at_600_dpi(tmp_path):
     source = tmp_path / "time_distance_galanaki_MeteoCat_catalunya-100-q1_sobol.csv"
     per_episode().to_csv(source, index=False)
     output = tmp_path / "figure.png"
     assert convergence.main([str(source), "--output", str(output)]) == 0
     width, height, dpi = png_size(output)
-    assert (width, height) == (round(16.0 / 2.54 * 600), round(10.0 / 2.54 * 600))
+    assert (width, height) == (round(16.0 / 2.54 * 600), round(7.3 / 2.54 * 600))
     assert dpi == pytest.approx(600.0, abs=0.1)
 
 

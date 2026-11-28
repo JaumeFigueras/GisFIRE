@@ -17,8 +17,8 @@ The figure
 One panel per KPI of :data:`KPIS`, side by side, sharing the y axis from 0 to 1,
 each titled with the KPI and ``n``, the number of episodes its indices were
 computed for. In each panel, one bar per parameter, labelled with its symbol in
-the sweep's grids (D and T for the time-distance clustering, R, T, I and C for
-Cellsearch):
+the sweep's grids (D and T for the time-distance clustering, D1, T1, D2 and T2 for
+the two-phase one, R, T, I and C for Cellsearch):
 
 * the **bottom segment** is the mean first-order index over the episodes,
   ``mean(S_i)``;
@@ -31,10 +31,10 @@ Cellsearch):
 
 A KPI with no episode (``n = 0``) draws no bars.
 
-The two segments are one hue at two lightness steps (:data:`COLORS`: the
-reference palette's blue ``#2a78d6`` and its lighter ``#86b6ef``, which passes the
-2:1 floor against white, where ``#9ec5f4`` does not), so they stay apart in
-grayscale print and for colour-blind readers; whiskers and text are near-black,
+The two segments are the first two colours for segments that touch
+(:data:`STACKED`: Okabe and Ito's blue, dark, and orange, light), which differ in
+lightness as well as in hue, so they stay apart in grayscale print and for
+colour-blind readers; whiskers and text are near-black,
 gridlines a hairline gray. The text is Nimbus Sans (the URW base-35 fonts), 8 pt
 for titles and labels and 7 pt for ticks; without it installed matplotlib's
 default is used, with a warning.
@@ -131,8 +131,28 @@ LABELS = {
     },
 }
 
+#: The colours of categories in every figure: Okabe and Ito's, made for colour-blind readers,
+#: by name (their black is left to text and axes).
+OKABE_ITO = {"orange": "#E69F00", "sky_blue": "#56B4E9", "bluish_green": "#009E73",
+             "yellow": "#F0E442", "blue": "#0072B2", "vermillion": "#D55E00",
+             "reddish_purple": "#CC79A7"}
+
+#: Their orders. Lines and dots that do not touch: yellow last, weak on white. The same on a
+#: blue background, without the blues. Segments that touch, as in a stacked bar: neighbours
+#: differ in lightness as well as in hue (blue dark, orange light, bluish green between).
+LINES = [OKABE_ITO[name] for name in ("orange", "sky_blue", "bluish_green", "blue",
+                                      "vermillion", "reddish_purple", "yellow")]
+LINES_ON_BLUE = [color for color in LINES if color not in (OKABE_ITO["sky_blue"],
+                                                           OKABE_ITO["blue"])]
+STACKED = [OKABE_ITO[name] for name in ("blue", "orange", "bluish_green")]
+
+#: The colours of a gradient: ColorBrewer's 9 blues, light to dark (interpolated, they are
+#: matplotlib's "Blues").
+BLUES = ["#f7fbff", "#deebf7", "#c6dbef", "#9ecae1", "#6baed6", "#4292c6", "#2171b5",
+         "#08519c", "#08306b"]
+
 #: The palette (see the module's docstring).
-COLORS = {"first_order": "#2a78d6", "interaction": "#86b6ef", "whisker": "#0b0b0b",
+COLORS = {"first_order": STACKED[0], "interaction": STACKED[1], "whisker": "#0b0b0b",
           "text": "#0b0b0b", "tick": "#52514e", "grid": "#e1e0d9", "axis": "#c3c2b7",
           "surface": "#ffffff"}
 

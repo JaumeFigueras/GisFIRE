@@ -17,16 +17,24 @@ grid of its parameters, over a period. ``--algorithm`` chooses it:
   :data:`MAX_DISTANCES_KM <gisfire_experiments.thunderstorms.sweep.MAX_DISTANCES_KM>` and
   :data:`MAX_TIME_DIFFERENCES_MIN
   <gisfire_experiments.thunderstorms.sweep.MAX_TIME_DIFFERENCES_MIN>`, with N\ :sub:`min`
-  fixed at 10, as Cellsearch's, so that the statistics of the two mean the same.
+  fixed at 10, as Cellsearch's, so that the statistics of the two mean the same;
+- ``time_distance_hayward``, :doc:`../algorithms/time_distance_hayward`: the cluster
+  distance and time difference D1 and T1 and the storm distance and time difference D2
+  and T2, 6 × 6 × 6 × 6 = 1,296 combinations: D1 and T1 take the lists of D and T above,
+  D2 and T2 twice them, :data:`STORM_DISTANCES_KM
+  <gisfire_experiments.thunderstorms.sweep.STORM_DISTANCES_KM>` and
+  :data:`STORM_TIME_DIFFERENCES_MIN
+  <gisfire_experiments.thunderstorms.sweep.STORM_TIME_DIFFERENCES_MIN>`, with N\ :sub:`min`
+  at its default, 10.
 
 It is one script with two analyses, and one of them is chosen on every run:
 
 - ``--sensitivity`` stores every combination as a thunderstorm experiment, through
   :doc:`../applications/build_thunderstorms`, and writes the statistics of each one's
   thunderstorms, so the parameters can be chosen by what they make of a network's storms;
-- ``--time`` writes nothing to the database: it times the algorithm (``cellsearch()``
-  or ``time_distance()``) on every combination, several times each, so the cost of each
-  choice can be weighed.
+- ``--time`` writes nothing to the database: it times the algorithm (``cellsearch()``,
+  ``time_distance()`` or ``two_phase_time_distance()``) on every combination, several
+  times each, so the cost of each choice can be weighed.
 
 ``--sensitivity`` runs over one period (``--from``, ``--to``) or, with ``--periods``,
 over every episode of an episodes study's file (:doc:`lightning_episodes`), each widened

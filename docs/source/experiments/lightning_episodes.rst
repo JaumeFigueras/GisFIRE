@@ -11,7 +11,8 @@ It is the tool to set *G*, which the rules leave to a study of its own: run it o
 same period once per value of *G* and compare how many episodes each gives and how large
 they are. A *G* that is too long merges a summer's activity into episodes of several days
 (see `An example: FMI 2018`_ below); one that is too short splits one storm's passage in
-two. *G* must stay longer than the algorithms' waiting time (Cellsearch's *T*).
+two. *G* must stay longer than the algorithms' waiting time (Cellsearch's *T*; the two-phase
+time-distance clustering's longer of *T1* and *T2*).
 
 It writes nothing to the database. A year of a network takes seconds: FMI's 2018
 (1 046 016 ground strokes) 28 s, USWFS's 2019 6 s, MeteoCat's 2020 13 s.

@@ -112,7 +112,9 @@ Beside the input file, or in ``--output-dir``, named after it:
   samples, from 0 to 1).
 
 The log names the combination of the largest median gap, the two combinations
-of the largest bootstrap shares and the episodes without a maximum.
+of the largest bootstrap shares and the episodes without a maximum. The summary's
+two figures, the median gaps and where the episodes' maxima fall, are drawn by
+:mod:`gisfire_experiments.thunderstorms.gap_chart`.
 """
 
 from __future__ import annotations

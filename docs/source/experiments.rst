@@ -75,6 +75,18 @@ thunderstorms (see :doc:`algorithms`), run over a grid of their parameters.
     bootstrap of the episodes for the largest median gap. Reads the sweep's gap files
     only.
 
+:doc:`experiments/gap_chart`
+    The figures of that summary: a matrix of the median gap over two parameters, boxes on
+    the largest and on the default, and a bubble where each episode's maximum falls; two
+    square PNGs, 5 or 8 cm wide at 600 dpi, in English or Catalan.
+
+:doc:`experiments/gap_comparison`
+    The comparison of several strata's summaries: the share of its largest median gap that
+    each stratum loses at every combination; a matrix of the worst-off stratum's loss, with
+    the strata's maxima, the common value and the default marked, and bars of each
+    stratum's loss at those candidates; two PNGs, 8 cm wide at 600 dpi, in English or
+    Catalan.
+
 .. toctree::
    :maxdepth: 1
    :hidden:
@@ -84,3 +96,5 @@ thunderstorms (see :doc:`algorithms`), run over a grid of their parameters.
    experiments/sobol_chart
    experiments/sobol_convergence
    experiments/gap_statistic
+   experiments/gap_chart
+   experiments/gap_comparison

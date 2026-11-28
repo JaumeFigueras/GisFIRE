@@ -10,6 +10,7 @@
 - :mod:`.chunking`: split a time-ordered sequence at quiet gaps.
 - :mod:`.cellsearch_tuomi_larjavaara`: Cellsearch (Tuomi & Larjavaara 2005).
 - :mod:`.time_distance_galanaki`: time-distance clustering (Galanaki et al. 2018).
+- :mod:`.time_distance_hayward`: two-phase time-distance clustering (Hayward et al. 2023).
 """
 
 from .cell_statistics import cell_area_km2
@@ -33,6 +34,9 @@ from .time_distance_galanaki import ALGORITHM as TIME_DISTANCE_ALGORITHM
 from .time_distance_galanaki import TimeDistanceParameters
 from .time_distance_galanaki import TimeDistanceResult
 from .time_distance_galanaki import time_distance
+from .time_distance_hayward import ALGORITHM as TIME_DISTANCE_HAYWARD_ALGORITHM
+from .time_distance_hayward import TwoPhaseParameters
+from .time_distance_hayward import two_phase_time_distance
 
 __all__ = [
     "CELLSEARCH_ALGORITHM",
@@ -43,8 +47,10 @@ __all__ = [
     "Flashes",
     "Strokes",
     "TIME_DISTANCE_ALGORITHM",
+    "TIME_DISTANCE_HAYWARD_ALGORITHM",
     "TimeDistanceParameters",
     "TimeDistanceResult",
+    "TwoPhaseParameters",
     "cell_area_km2",
     "cellsearch",
     "density_per_100km2",
@@ -56,4 +62,5 @@ __all__ = [
     "split_at_gaps",
     "strokes_to_flashes",
     "time_distance",
+    "two_phase_time_distance",
 ]

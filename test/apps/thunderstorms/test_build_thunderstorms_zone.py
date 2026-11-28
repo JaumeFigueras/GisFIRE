@@ -73,16 +73,18 @@ def three_storms(database, provider):  # noqa: F811
                        + a_storm(200, minutes(120), 6, dx=150_000.0) + c + [reach])
 
 
-def run(url: str, *extra: str, zone: bool = True, **options) -> int:
+def run(url: str, *extra: str, zone: bool = True, algorithm: str = TIME_DISTANCE,
+        **options) -> int:
     """The application with the time-distance clustering (N_min 1), the zone on."""
-    return run_application(url, *extra, algorithm=TIME_DISTANCE, min_flashes=None, zone=zone,
+    return run_application(url, *extra, algorithm=algorithm, min_flashes=None, zone=zone,
                            **options)
 
 
+@pytest.mark.parametrize("algorithm", [TIME_DISTANCE, "time_distance_hayward"])
 def test_by_default_only_the_storms_with_a_zone_flash_are_stored(database, catalonia,  # noqa: F811
-                                                                 three_storms):
+                                                                 three_storms, algorithm):
     engine, url = database
-    assert run(url) == 0
+    assert run(url, "--min-flashes", "1", algorithm=algorithm) == 0
     storms = rows(engine, "SELECT label, number_of_flashes, number_of_lightnings FROM thunderstorm "
                           "ORDER BY label")
     # B (label 2) is dropped; its label stays out of the numbering.

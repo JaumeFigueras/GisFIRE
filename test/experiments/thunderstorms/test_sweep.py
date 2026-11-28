@@ -27,6 +27,7 @@ from sqlalchemy import text
 from gisfire_algorithms.thunderstorm import CellsearchParameters
 from gisfire_algorithms.thunderstorm import Strokes
 from gisfire_algorithms.thunderstorm import TimeDistanceParameters
+from gisfire_algorithms.thunderstorm import TwoPhaseParameters
 from gisfire_algorithms.thunderstorm import strokes_to_flashes
 from gisfire_experiments.thunderstorms import sweep
 from gisfire_experiments.thunderstorms.sweep import FlashCounts
@@ -42,6 +43,7 @@ UTC = datetime.timezone.utc
 
 CELLSEARCH = "cellsearch_tuomi_larjavaara"
 TIME_DISTANCE = "time_distance_galanaki"
+TWO_PHASE = "time_distance_hayward"
 
 
 def test_the_statistics_of_a_run():
@@ -331,6 +333,45 @@ def test_the_time_distance_grid_sweeps_d_and_t_with_n_min_fixed_at_ten():
     assert {(p.min_flashes, p.srid) for p in grid} == {(10, 3067)}
 
 
+def test_the_two_phase_grid_sweeps_d1_t1_d2_and_t2_with_n_min_at_ten():
+    grid = sweep.parameter_grid(3067, TWO_PHASE)
+    assert len(grid) == 6 ** 4
+    assert sorted({p.cluster_distance_km for p in grid}) == [5, 10, 15, 20, 25, 30]
+    assert sorted({p.cluster_time_difference_min for p in grid}) == [5, 10, 15, 20, 30, 60]
+    assert sorted({p.storm_distance_km for p in grid}) == [10, 20, 30, 40, 50, 60]
+    assert sorted({p.storm_time_difference_min for p in grid}) == [10, 20, 30, 40, 60, 120]
+    assert [(p.storm_distance_km, p.storm_time_difference_min) for p in grid[:7]] == [
+        (10, 10), (10, 20), (10, 30), (10, 40), (10, 60), (10, 120), (20, 10)]
+    assert {(p.cluster_distance_km, p.cluster_time_difference_min) for p in grid[:36]} == {(5, 5)}
+    assert {(p.min_flashes, p.srid) for p in grid} == {(10, 3067)}
+
+
+def test_a_two_phase_combination_is_described_by_d1_t1_d2_and_t2():
+    parameters = TwoPhaseParameters(cluster_distance_km=5, cluster_time_difference_min=20,
+                                    storm_distance_km=10, storm_time_difference_min=40)
+    assert sweep.describe(parameters) == "D1 5 km, T1 20 min, D2 10 km, T2 40 min"
+
+
+def test_the_two_phase_files_have_its_four_parameters_and_names_of_their_own(tmp_path):
+    parameters = TwoPhaseParameters(cluster_distance_km=5, cluster_time_difference_min=20,
+                                    storm_distance_km=10, storm_time_difference_min=40, srid=3067)
+    results = {parameters: sweep.thunderstorm_statistics(
+        [Storm(flashes=10, area_km2=100.0, duration_min=30.0)],
+        FlashCounts(clustered=40, discarded=0))}
+    sweep.write_csv(tmp_path / "sweep.csv", {parameters: 7}, results, algorithm=TWO_PHASE)
+    rows = list(csv.reader((tmp_path / "sweep.csv").open()))
+    assert rows[0] == ["experiment_id", "cluster_distance_km", "cluster_time_difference_min",
+                       "storm_distance_km", "storm_time_difference_min", *sweep.STATISTIC_COLUMNS]
+    assert rows[1][:5] == ["7", "5", "20", "10", "40"]
+    start = datetime.datetime(2018, 7, 1, tzinfo=UTC)
+    end = datetime.datetime(2018, 8, 1, tzinfo=UTC)
+    assert sweep.csv_filename("FMI", start, end, algorithm=TWO_PHASE) == \
+        "time_distance_hayward_FMI_20180701T000000Z_20180801T000000Z.csv"
+    assert sweep.periods_csv_filename("FMI", Path("/data/fmi_2018_extract.csv"),
+                                      algorithm=TWO_PHASE, defaults=True) == \
+        "time_distance_hayward_defaults_FMI_fmi_2018_extract.csv"
+
+
 def test_a_time_distance_combination_is_described_by_d_and_t():
     parameters = TimeDistanceParameters(max_distance_km=5, max_time_difference_min=20,
                                         min_flashes=10)
@@ -379,6 +420,20 @@ def test_the_time_analysis_times_the_time_distance_core(monkeypatch):
 
     monkeypatch.setattr(sweep, "time_distance", fake_time_distance)
     a, b = sweep.parameter_grid(3067, TIME_DISTANCE)[:2]
+    samples = sweep.time_runs(None, [a, b], 1, logging.getLogger("test"))
+    assert calls == [a, b, a, b]
+    assert samples == {a: [(1.0, 0.5)], b: [(1.0, 0.5)]}
+
+
+def test_the_time_analysis_times_the_two_phase_core(monkeypatch):
+    calls = []
+
+    def fake_two_phase_time_distance(flashes, parameters):
+        calls.append(parameters)
+        return SimpleNamespace(wall_time_s=1.0, cpu_time_s=0.5)
+
+    monkeypatch.setattr(sweep, "two_phase_time_distance", fake_two_phase_time_distance)
+    a, b = sweep.parameter_grid(3067, TWO_PHASE)[:2]
     samples = sweep.time_runs(None, [a, b], 1, logging.getLogger("test"))
     assert calls == [a, b, a, b]
     assert samples == {a: [(1.0, 0.5)], b: [(1.0, 0.5)]}
@@ -473,6 +528,9 @@ def test_defaults_replace_the_grid_with_the_algorithms_recommended_values():
     assert sweep.parameter_grid(3067, CELLSEARCH, defaults=True) == [CellsearchParameters(
         attraction_radius_km=15, max_waiting_time_min=15, inertia=20,
         time_distance_limit_min_km=None, min_flashes=10, srid=3067)]
+    assert sweep.parameter_grid(3067, TWO_PHASE, defaults=True) == [TwoPhaseParameters(
+        cluster_distance_km=14.5, cluster_time_difference_min=38, storm_distance_km=37,
+        storm_time_difference_min=42, min_flashes=10, srid=3067)]
 
 
 def test_the_defaults_go_to_files_of_their_own():
@@ -566,7 +624,7 @@ def row_counts(engine) -> dict[str, int]:
                 for table in Base.metadata.sorted_tables}
 
 
-@pytest.mark.parametrize("algorithm", [CELLSEARCH, TIME_DISTANCE])
+@pytest.mark.parametrize("algorithm", [CELLSEARCH, TIME_DISTANCE, TWO_PHASE])
 def test_the_time_analysis_reads_the_strokes_and_writes_nothing(database, tmp_path, caplog,
                                                                 algorithm):
     engine, arguments = database
@@ -878,8 +936,9 @@ def test_the_same_seed_repeats_a_shuffle_and_the_next_one_differs():
 
 # --- a run's statistics in memory -------------------------------------------------------
 
-@pytest.mark.parametrize("algorithm_parameters", [CellsearchParameters, TimeDistanceParameters],
-                         ids=[CELLSEARCH, TIME_DISTANCE])
+@pytest.mark.parametrize("algorithm_parameters",
+                         [CellsearchParameters, TimeDistanceParameters, TwoPhaseParameters],
+                         ids=[CELLSEARCH, TIME_DISTANCE, TWO_PHASE])
 @pytest.mark.parametrize(("storms", "min_flashes", "thunderstorms", "isolated_pct"), [
     ("fixture", 3, 1, 0.0),
     ("fixture", 7, 0, 100.0),
@@ -1103,6 +1162,16 @@ def test_the_grid_flags_add_their_values_to_the_lists_sorted():
     assert all(parameters in grid for parameters in sweep.parameter_grid(3067, TIME_DISTANCE))
 
 
+def test_the_two_phase_grid_flags_are_d1_t1_d2_and_t2():
+    args = sweep.parse_arguments(["--sensitivity", "--algorithm", TWO_PHASE, "--d1", "2",
+                                  "--t2", "90", *PERIOD])
+    assert args.extra == {"cluster_distance_km": [2], "storm_time_difference_min": [90]}
+    lists = sweep.grid_lists(TWO_PHASE, args.extra)
+    assert lists["cluster_distance_km"] == [2, 5, 10, 15, 20, 25, 30]
+    assert lists["storm_time_difference_min"] == [10, 20, 30, 40, 60, 90, 120]
+    assert len(sweep.parameter_grid(3067, TWO_PHASE, extra=args.extra)) == 7 * 6 * 6 * 7
+
+
 def test_cellsearch_s_grid_flags_take_off_decimals_and_repeats():
     args = sweep.parse_arguments(["--sensitivity", "--r", "2.5", "--i", "15", "20",
                                   "--c", "off", "5", *PERIOD])
@@ -1116,7 +1185,7 @@ def test_cellsearch_s_grid_flags_take_off_decimals_and_repeats():
 
 def test_without_grid_flags_the_grid_is_the_lists():
     assert sweep.parse_arguments(["--sensitivity", *PERIOD]).extra == {}
-    for algorithm in (CELLSEARCH, TIME_DISTANCE):
+    for algorithm in (CELLSEARCH, TIME_DISTANCE, TWO_PHASE):
         assert sweep.parameter_grid(3067, algorithm, extra={}) == \
             sweep.parameter_grid(3067, algorithm)
         assert sweep.grid_lists(algorithm, {}) == {
@@ -1129,9 +1198,12 @@ def test_without_grid_flags_the_grid_is_the_lists():
                                   ["--algorithm", TIME_DISTANCE, "--d", "0"],
                                   ["--algorithm", TIME_DISTANCE, "--d", "off"],
                                   ["--algorithm", TIME_DISTANCE, "--d", "two"],
-                                  ["--i", "2.5"]],
+                                  ["--i", "2.5"],
+                                  ["--algorithm", TWO_PHASE, "--d", "5"],
+                                  ["--algorithm", TIME_DISTANCE, "--d1", "5"]],
                          ids=["r-with-time-distance", "c-with-time-distance", "with-defaults",
-                              "not-positive", "d-off", "not-a-number", "i-not-whole"])
+                              "not-positive", "d-off", "not-a-number", "i-not-whole",
+                              "d-with-two-phase", "d1-with-time-distance"])
 def test_a_wrong_grid_flag_is_refused(argv):
     with pytest.raises(SystemExit):
         sweep.parse_arguments(["--sensitivity", *argv, *PERIOD])

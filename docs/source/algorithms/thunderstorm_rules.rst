@@ -66,7 +66,8 @@ Rule 1: episodes
   **ends** at its last zone flash: the first one followed by *G* with no zone flash.
   *G* is only the silence test; it is not added to the episode.
 - *G* is always longer than the algorithm's waiting time (Cellsearch and the
-  time-distance clustering: *T*). Its value
+  time-distance clustering: *T*; the two-phase time-distance clustering: the longer of
+  *T1* and *T2*, written *T* below). Its value
   will come from a study of its own.
 - E\ :sub:`max` is not part of the rule: it is a parameter of the algorithms.
 

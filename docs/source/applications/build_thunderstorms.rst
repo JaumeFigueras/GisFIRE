@@ -34,6 +34,10 @@ Usage
        --algorithm time_distance_galanaki
 
    python3 -m src.apps.thunderstorms.build_thunderstorms \
+       --provider FMI --from 2018-07-01 --to 2018-08-01 \
+       --algorithm time_distance_hayward
+
+   python3 -m src.apps.thunderstorms.build_thunderstorms \
        --algorithm cellsearch_tuomi_larjavaara --help
 
 ``--provider``, ``--from``, ``--to`` and ``--algorithm`` are required.
@@ -44,8 +48,9 @@ Usage
     offset (``2020-07-13T12:00``) is UTC; one with an offset (``2020-07-13T14:00+02:00``)
     is converted.
 ``--algorithm``
-    ``cellsearch_tuomi_larjavaara`` (:doc:`../algorithms/cellsearch_tuomi_larjavaara`) or
-    ``time_distance_galanaki`` (:doc:`../algorithms/time_distance_galanaki`).
+    ``cellsearch_tuomi_larjavaara`` (:doc:`../algorithms/cellsearch_tuomi_larjavaara`),
+    ``time_distance_galanaki`` (:doc:`../algorithms/time_distance_galanaki`) or
+    ``time_distance_hayward`` (:doc:`../algorithms/time_distance_hayward`).
     The algorithm's flags come from its parameters: each field becomes a flag named
     without its unit, ``attraction_radius_km`` becoming ``--attraction-radius KM``, with
     the field's type and default. A flag left out takes its default, and the experiment
@@ -162,7 +167,9 @@ no polarity filter.
 
 **The strokes are clustered in pieces.** They are cut, about every 200,000 strokes, at a
 quiet gap longer than the algorithm's own — for Cellsearch, *T*, which closes every
-cell; for the time-distance clustering, *T*, across which no flash is linked — and
+cell; for the time-distance clustering, *T*, across which no flash is linked; for the
+two-phase one, the longer of *T1* and *T2*, across which no cluster takes a flash and no
+two centroids are linked — and
 never through a flash. Each piece is clustered with the label counter carried
 over, written and **committed on its own**, so a period of years needs neither the
 memory nor the transaction of all of it, and the result is exactly that of one run over
@@ -188,7 +195,7 @@ Both regression days run with ``--all-storms``: they were frozen with every stor
 ``INSERT … SELECT`` per table (``src/apps/thunderstorms/writers.py``):
 
 - a ``thunderstorm`` row with its label, its number of flashes and its area from the
-  algorithm (for the time-distance clustering, the area of the concave hull below,
+  algorithm (for the time-distance clusterings, the area of the concave hull below,
   computed in the projected CRS, and ``NULL`` with no hull), and its time span and number of strokes computed **in the database** from
   its linked strokes, so they are exactly theirs;
 - its **concave hull**, ``ST_ConcaveHull(points, 0.3, false)`` over the points the
