@@ -54,7 +54,7 @@ Flashes and episodes
 --------------------
 
 - Only cloud-to-ground strokes are read, with the thunderstorm builder's readers
-  (MeteoCat: its newest network), and the **flashes are those published** (for
+  (MeteoCat: network version 2), and the **flashes are those published** (for
   Alaska, the import's NLDN grouping): this study does not regroup the flashes
   that last more than 2 s.
 - A **zone flash** has at least one stroke in the zone. Its time is that of its

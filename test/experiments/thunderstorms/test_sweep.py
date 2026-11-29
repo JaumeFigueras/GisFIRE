@@ -11,6 +11,7 @@ for everything but its time.
 
 import contextlib
 import csv
+import dataclasses
 import datetime
 import logging
 import math
@@ -33,10 +34,14 @@ from gisfire_experiments.thunderstorms import sweep
 from gisfire_experiments.thunderstorms.sweep import FlashCounts
 from gisfire_experiments.thunderstorms.sweep import Storm
 from src.apps.thunderstorms.build_thunderstorms import ALGORITHMS
+from src.apps.thunderstorms import writers
 from src.apps.thunderstorms.build_thunderstorms import build_thunderstorms
+from src.apps.thunderstorms.readers import READERS
 from src.apps.thunderstorms.zones import in_zone
 from src.apps.thunderstorms.zones import read_region
+from src.apps.thunderstorms.zones import zone_stroke_counts
 from src.data_model import Base
+from src.data_model.thunderstorm import DEFAULT_HULL_PARAMETERS
 from src.providers import catalonia_meteocat
 
 UTC = datetime.timezone.utc
@@ -170,7 +175,7 @@ def test_each_run_logs_its_computation_time(monkeypatch, caplog):
     start = datetime.datetime(2018, 7, 3, tzinfo=UTC)
     with caplog.at_level(logging.INFO):
         sweep.run_grid(NoDatabase(), 1, "FMI", grid, start, start + datetime.timedelta(days=1),
-                       logging.getLogger("test"))
+                       None, None, logging.getLogger("test"))
     assert ("Experiment 1 of 2 (R 15 km, T 15 min, I 20, C off): computation time "
             "1.5000 s wall, 0.2500 s CPU") in caplog.text
     assert ("Experiment 2 of 2 (R 15 km, T 15 min, I 20, C 20 min·km): computation time "
@@ -192,7 +197,8 @@ def test_the_progress_counts_the_experiments_of_every_episode(monkeypatch, caplo
     start = datetime.datetime(2018, 7, 3, tzinfo=UTC)
     with caplog.at_level(logging.INFO):
         sweep.run_grid(NoDatabase(), 1, "FMI", grid, start, start + datetime.timedelta(days=1),
-                       logging.getLogger("test"), done=2, total=4, episode="episode 2 of 2")
+                       None, None, logging.getLogger("test"), done=2, total=4,
+                       episode="episode 2 of 2")
     assert ("Experiment 3 of 4 (episode 2 of 2, R 15 km, T 15 min, I 20, C off): already "
             "stored as experiment 120 (complete), skipped") in caplog.text
     assert "Experiment 4 of 4 (episode 2 of 2, R 15 km, T 15 min, I 20, C 20 min·km)\n" in \
@@ -656,7 +662,37 @@ def test_the_time_analysis_reads_the_strokes_and_writes_nothing(database, tmp_pa
     assert [run["iteration"] for run in runs] == ["1"] * combinations + ["2"] * combinations
 
 
-# --- the statistics of a stored run -------------------------------------------------
+@pytest.mark.parametrize("analysis", [["--sensitivity"], ["--time", "--iterations", "1"]],
+                         ids=["sensitivity", "time"])
+def test_a_period_without_strokes_fails_and_stores_nothing(database, tmp_path, caplog, analysis):
+    """The fixture's storm is on DAY: the day after has no strokes."""
+    engine, arguments = database
+    before = row_counts(engine)
+    argv = [*analysis, "--defaults", "--algorithm", TIME_DISTANCE, "--provider", "MeteoCat",
+            "--from", NEXT_DAY.isoformat(),
+            "--to", (NEXT_DAY + datetime.timedelta(days=1)).isoformat(),
+            "--output-dir", str(tmp_path), *arguments]
+    with caplog.at_level(logging.ERROR):
+        assert sweep.main(argv) == 1
+    assert "No strokes" in caplog.text
+    assert row_counts(engine) == before
+    assert not list(tmp_path.iterdir())
+
+
+# --- the statistics of a run ----------------------------------------------------------
+
+def statistics_in_memory(engine, parameters, start: datetime.datetime,
+                         end: datetime.datetime) -> dict:
+    """A run's statistics over ``[start, end)`` as the sweep counts them, in memory: the
+    period's strokes read once, and its zone tested once."""
+    with engine.connect() as connection:
+        provider_id = connection.execute(text(
+            "SELECT id FROM data_provider WHERE name = 'MeteoCat'")).scalar_one()
+        region = read_region(connection, "MeteoCat")
+    strokes = sweep.read_strokes(engine, provider_id, "MeteoCat", start, end)
+    zone_ids = strokes.ids[in_zone(region, strokes.x, strokes.y)]
+    return sweep.thunderstorm_statistics(*sweep.memory_storms(strokes, zone_ids, parameters))
+
 
 @pytest.mark.parametrize("parameters", [CellsearchParameters(min_flashes=3),
                                         TimeDistanceParameters(min_flashes=3)],
@@ -665,16 +701,7 @@ def test_the_statistics_come_from_the_flashes_representative_strokes(database, p
     """A flash's two strokes are 1 s apart, and its first one represents it (equal
     errors, the earliest wins): the storm lasts 20 min, not 20 min 1 s."""
     engine, _ = database
-    logger = logging.getLogger("test")
-    algorithm = next(key for key, entry in ALGORITHMS.items()
-                     if isinstance(parameters, entry.parameters))
-    build_thunderstorms(engine, "MeteoCat", algorithm, parameters, DAY, NEXT_DAY, logger)
-    with engine.connect() as connection:
-        provider_id = connection.execute(text(
-            "SELECT id FROM data_provider WHERE name = 'MeteoCat'")).scalar_one()
-        experiment_id = connection.execute(text("SELECT id FROM thunderstorm_experiment")).scalar_one()
-    result = sweep.experiment_statistics(engine, provider_id, "MeteoCat", {parameters: experiment_id},
-                                         DAY, NEXT_DAY, logger)[parameters]
+    result = statistics_in_memory(engine, parameters, DAY, NEXT_DAY)
     assert (result["thunderstorms"], result["flashes_clustered"], result["flashes_isolated"],
             result["flashes_discarded_error"]) == (1, 6, 0, 0)
     assert result["duration_median_min"] == pytest.approx(20.0)
@@ -808,19 +835,8 @@ def test_a_storms_statistics_come_from_its_zone_flashes_and_its_time_from_all(da
                                                                               parameters):
     """The storm of :func:`store_half_zone_storm`."""
     engine, _ = database
-    logger = logging.getLogger("test")
     day = store_half_zone_storm(engine)
-    with engine.connect() as connection:
-        provider_id = connection.execute(text(
-            "SELECT id FROM data_provider WHERE name = 'MeteoCat'")).scalar_one()
-    algorithm = next(key for key, entry in ALGORITHMS.items()
-                     if isinstance(parameters, entry.parameters))
-    build_thunderstorms(engine, "MeteoCat", algorithm, parameters, day,
-                        day + datetime.timedelta(days=1), logger)
-    with engine.connect() as connection:
-        experiment_id = connection.execute(text("SELECT id FROM thunderstorm_experiment")).scalar_one()
-    result = sweep.experiment_statistics(engine, provider_id, "MeteoCat", {parameters: experiment_id},
-                                         day, day + datetime.timedelta(days=1), logger)[parameters]
+    result = statistics_in_memory(engine, parameters, day, day + datetime.timedelta(days=1))
     assert (result["thunderstorms"], result["flashes_clustered"], result["flashes_isolated"],
             result["flashes_discarded_error"]) == (1, 3, 0, 0)
     assert result["duration_median_min"] == pytest.approx(20.0)
@@ -936,6 +952,55 @@ def test_the_same_seed_repeats_a_shuffle_and_the_next_one_differs():
 
 # --- a run's statistics in memory -------------------------------------------------------
 
+#: Every stored thunderstorm of an experiment: its zone flashes, its duration from all its
+#: flashes, and the zone flashes' concave hull in PostGIS. Its flashes are its linked strokes
+#: that represent one, staged with their zone flag and coordinates in ``representative_stroke``.
+STORMS_SQL = """
+SELECT s.zone_flashes, s.duration_min,
+       CASE WHEN GeometryType(s.hull) = 'POLYGON' THEN ST_Area(s.hull) / 1e6 END AS hull_area_km2
+FROM (
+    SELECT t.id,
+           count(*) FILTER (WHERE r.zone) AS zone_flashes,
+           EXTRACT(EPOCH FROM max(l.date_time) - min(l.date_time)) / 60.0 AS duration_min,
+           ST_ConcaveHull(ST_Collect(ST_SetSRID(ST_MakePoint(r.x, r.y), :srid)
+                                     ORDER BY r.id) FILTER (WHERE r.zone),
+                          :ratio, :allow_holes) AS hull
+    FROM thunderstorm AS t
+    JOIN thunderstorm_lightning AS link ON link.thunderstorm_id = t.id
+    JOIN representative_stroke AS r ON r.id = link.lightning_id
+    JOIN lightning AS l ON l.id = link.lightning_id
+    WHERE t.experiment_id = :experiment_id
+    GROUP BY t.id
+) AS s
+ORDER BY s.id
+"""
+
+
+def stored_statistics(engine, provider_id: int, parameters, experiment_id: int,
+                      start: datetime.datetime, end: datetime.datetime, region) -> dict:
+    """A stored run's statistics, from its stored thunderstorms and their links (the hull
+    in PostGIS): what the sweep's memory path must give."""
+    strokes = sweep.read_strokes(engine, provider_id, "MeteoCat", start, end)
+    flashes = strokes_to_flashes(strokes)
+    zone = zone_stroke_counts(flashes, in_zone(region, strokes.x, strokes.y)) > 0
+    with engine.connect() as connection:
+        writers._stage(connection, "representative_stroke",
+                       "id integer, zone boolean, x double precision, y double precision",
+                       zip(flashes.representative_id.tolist(), zone.tolist(), flashes.x.tolist(),
+                           flashes.y.tolist()))
+        storms = [Storm(flashes=row.zone_flashes,
+                        area_km2=None if row.hull_area_km2 is None else float(row.hull_area_km2),
+                        duration_min=float(row.duration_min))
+                  for row in connection.execute(text(STORMS_SQL), {
+                      "experiment_id": experiment_id, "srid": parameters.srid,
+                      "ratio": float(DEFAULT_HULL_PARAMETERS["ratio"]),
+                      "allow_holes": bool(DEFAULT_HULL_PARAMETERS["allow_holes"])})]
+        connection.rollback()
+    counts = sweep.zone_flash_counts(flashes, zone,
+                                     getattr(parameters, "max_location_error_km", None))
+    return sweep.thunderstorm_statistics(storms, counts)
+
+
 @pytest.mark.parametrize("algorithm_parameters",
                          [CellsearchParameters, TimeDistanceParameters, TwoPhaseParameters],
                          ids=[CELLSEARCH, TIME_DISTANCE, TWO_PHASE])
@@ -974,11 +1039,8 @@ def test_a_run_s_statistics_in_memory_equal_those_of_its_stored_run(
             "SELECT id FROM data_provider WHERE name = 'MeteoCat'")).scalar_one()
         experiment_id = connection.execute(text("SELECT id FROM thunderstorm_experiment")).scalar_one()
         region = read_region(connection, "MeteoCat")
-    stored = sweep.experiment_statistics(engine, provider_id, "MeteoCat", {parameters: experiment_id},
-                                         day, end, logger)[parameters]
-    strokes = sweep.read_strokes(engine, provider_id, "MeteoCat", day, end)
-    zone_ids = strokes.ids[in_zone(region, strokes.x, strokes.y)]
-    in_memory = sweep.thunderstorm_statistics(*sweep.memory_storms(strokes, zone_ids, parameters))
+    stored = stored_statistics(engine, provider_id, parameters, experiment_id, day, end, region)
+    in_memory = statistics_in_memory(engine, parameters, day, end)
     assert (stored["thunderstorms"], stored["isolated_pct"]) == (thunderstorms,
                                                                 pytest.approx(isolated_pct))
     assert in_memory.keys() == stored.keys()
@@ -1092,6 +1154,31 @@ def test_the_gap_option_adds_its_file_and_changes_nothing_else(database, tmp_pat
     assert sweep.main([*argv, "--gap", "--shuffles", "2", "--output-dir",
                        str(tmp_path / "again")]) == 0
     assert (tmp_path / "again" / gap_path.name).read_bytes() == gap_path.read_bytes()
+
+
+def test_a_sweep_reads_the_region_once_and_each_episode_once(database, tmp_path, monkeypatch):
+    """Two episodes, two combinations, two shuffles: one read of the region serves the
+    whole sweep, and each episode's strokes are read and tested against the zone once, for
+    its runs, its statistics and its shuffles."""
+    engine, arguments = database
+    two_combinations(monkeypatch)
+    episodes_path = store_two_episodes(engine, tmp_path)
+    modules = ("gisfire_experiments.thunderstorms.sweep",
+               "src.apps.thunderstorms.build_thunderstorms")
+    region_reads, stroke_reads, zone_tests = [], [], []
+    for module in modules:
+        monkeypatch.setattr(f"{module}.read_region", lambda *args, read=read_region:
+                            region_reads.append(args) or read(*args))
+        monkeypatch.setattr(f"{module}.in_zone",
+                            lambda *args, test=in_zone: zone_tests.append(args) or test(*args))
+    reader = READERS["MeteoCat"]
+    monkeypatch.setitem(READERS, "MeteoCat", dataclasses.replace(
+        reader, read=lambda *args, **kwargs: stroke_reads.append(args) or reader.read(*args,
+                                                                                      **kwargs)))
+    assert sweep.main(["--sensitivity", "--gap", "--shuffles", "2", "--algorithm", TIME_DISTANCE,
+                       "--provider", "MeteoCat", "--periods", str(episodes_path), "--output-dir",
+                       str(tmp_path), *arguments]) == 0
+    assert (len(region_reads), len(stroke_reads), len(zone_tests)) == (1, 2, 2)
 
 
 def test_the_gap_file_of_a_period_has_no_episode_columns(database, tmp_path, monkeypatch, caplog):
@@ -1337,8 +1424,9 @@ def episodes_file_records(path: Path) -> list[dict[str, str]]:
 @pytest.mark.parametrize("periods", [True, False], ids=["periods", "from-to"])
 def test_adding_a_pair_runs_only_it_and_writes_a_fresh_run_s_file(database, tmp_path, monkeypatch,
                                                                   periods):
-    """D 10, then D 10 and 20: only D 20 is run in memory, the old file is kept as .old, and
-    the new one is the file of a run of both from scratch."""
+    """D 10, then D 10 and 20: only D 20 is shuffled (each period's statistics count both
+    in memory, once), the old file is kept as .old, and the new one is the file of a run of
+    both from scratch."""
     engine, arguments = database
     grid_of(monkeypatch, [10])
     if periods:
@@ -1353,7 +1441,7 @@ def test_adding_a_pair_runs_only_it_and_writes_a_fresh_run_s_file(database, tmp_
     first = (tmp_path / "out" / name).read_bytes()
     computed = computed_distances(monkeypatch)
     assert gap_run(arguments, tmp_path / "out", "--d", "20") == 0
-    assert computed == [20.0] * 2 * (2 if periods else 1)
+    assert computed == [10.0, 20.0, 20.0, 20.0] * (2 if periods else 1)
     assert (tmp_path / "out" / f"{name}.old").read_bytes() == first
     assert not (tmp_path / "out" / f"{name}.part").exists()
     assert gap_run(arguments, tmp_path / "fresh", "--d", "20") == 0
@@ -1394,15 +1482,16 @@ def test_an_episode_out_of_the_periods_file_is_kept_after_its_episodes(database,
     episodes_path.write_text(f"{header}\n{second}\n", encoding="utf-8")
     computed = computed_distances(monkeypatch)
     assert gap_run(arguments, tmp_path) == 0
-    assert computed == []
+    assert computed == [10.0]  # episode 2's statistics, no shuffle
     records = episodes_file_records(path)
     assert [record["episode"] for record in records] == ["2"] * 3 + ["1"] * 3
     assert records[3:] == old[:3]
     assert records[:3] == old[3:]
 
 
-def test_an_episode_with_nothing_new_reads_no_strokes(database, tmp_path, monkeypatch, caplog):
-    """The same run twice: the second copies every row, reading only the statistics' strokes."""
+def test_an_episode_with_nothing_new_runs_nothing(database, tmp_path, monkeypatch, caplog):
+    """The same run twice: the second copies every row, reading each episode's strokes once,
+    for its statistics."""
     engine, arguments = database
     grid_of(monkeypatch, [10])
     episodes_path = store_two_episodes(engine, tmp_path)
@@ -1417,8 +1506,8 @@ def test_an_episode_with_nothing_new_reads_no_strokes(database, tmp_path, monkey
     computed = computed_distances(monkeypatch)
     with caplog.at_level(logging.INFO):
         assert gap_run(arguments, tmp_path) == 0
-    assert computed == []
-    assert len(reads) == 2  # the statistics of each episode's stored runs, nothing more
+    assert computed == [10.0, 10.0]  # each episode's statistics, no shuffle
+    assert len(reads) == 2  # each episode's strokes, once
     assert not [record for record in caplog.records if record.getMessage().startswith("Shuffle ")]
     assert path.read_bytes() == first
 

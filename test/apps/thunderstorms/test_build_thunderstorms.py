@@ -758,7 +758,7 @@ def test_the_reader_gives_metres_seconds_flash_keys_and_errors(database, provide
     stroke, = add_strokes(engine, provider, [Stroke(STORM, 1234.5, -678.9, 42, error=750.0)])
     batch, = read(engine, provider, DAY, NEXT_DAY)
     assert batch.ids.tolist() == [stroke.id]
-    assert batch.flash_keys.tolist() == [2 * readers.METEOCAT_FLASH_KEY_FACTOR + 42]
+    assert batch.flash_keys.tolist() == [42]
     assert batch.t.tolist() == [STORM.timestamp()]
     assert batch.x[0] == pytest.approx(ORIGIN[0] + 1234.5, abs=1e-6)
     assert batch.y[0] == pytest.approx(ORIGIN[1] - 678.9, abs=1e-6)
@@ -792,57 +792,21 @@ def test_the_reader_streams_in_time_order_in_batches(database, provider):
         stroke.id for stroke in reversed(strokes)]
 
 
-def test_the_two_networks_do_not_share_flash_keys(database, provider):
+def test_the_reader_reads_network_version_2_only(database, provider):
+    """September 2009 is reported by both networks: only version 2 is read."""
     engine, _ = database
-    add_strokes(engine, provider, [Stroke(datetime.datetime(2009, 8, 1, tzinfo=UTC), 0, 0, 5,
-                                          version=1),
-                                   Stroke(datetime.datetime(2009, 8, 2, tzinfo=UTC), 0, 0, 5,
-                                          version=2)])
-    batch, = read(engine, provider, datetime.datetime(2009, 1, 1, tzinfo=UTC),
-                  datetime.datetime(2009, 8, 3, tzinfo=UTC))
-    assert len(set(batch.flash_keys.tolist())) == 2
-
-
-@pytest.fixture
-def overlap(database, provider):
-    """Version 1 runs until the end of September 2009; version 2 starts on the 1st."""
-    engine, _ = database
-    first_v2 = datetime.datetime(2009, 9, 1, 0, 6, tzinfo=UTC)
-    return add_strokes(engine, provider, [
-        Stroke(datetime.datetime(2009, 8, 31, 12, tzinfo=UTC), 0, 0, 1, version=1),
-        Stroke(first_v2 - datetime.timedelta(seconds=1), 0, 0, 2, version=1),
-        Stroke(first_v2, 0, 0, 3, version=1),
-        Stroke(first_v2, 10, 0, 1, version=2),
+    strokes = add_strokes(engine, provider, [
         Stroke(datetime.datetime(2009, 9, 15, tzinfo=UTC), 0, 0, 4, version=1),
         Stroke(datetime.datetime(2009, 9, 15, 0, 0, 1, tzinfo=UTC), 10, 0, 2, version=2),
     ])
+    batch, = read(engine, provider, datetime.datetime(2009, 9, 1, tzinfo=UTC),
+                  datetime.datetime(2009, 10, 1, tzinfo=UTC))
+    assert batch.ids.tolist() == [strokes[1].id]
 
 
 def ids_read(engine, provider_id, start, end) -> list[int]:
     return [identifier for batch in read(engine, provider_id, start, end)
             for identifier in batch.ids.tolist()]
-
-
-def test_newest_network_drops_older_strokes_from_the_first_newer_one(database, provider, overlap):
-    engine, _ = database
-    ids = ids_read(engine, provider, datetime.datetime(2009, 8, 1, tzinfo=UTC),
-                   datetime.datetime(2009, 10, 1, tzinfo=UTC))
-    assert ids == [overlap[0].id, overlap[1].id, overlap[3].id, overlap[5].id]
-
-
-def test_newest_network_does_not_depend_on_the_window(database, provider, overlap):
-    """A window that starts after the first version 2 stroke still drops version 1."""
-    engine, _ = database
-    ids = ids_read(engine, provider, datetime.datetime(2009, 9, 10, tzinfo=UTC),
-                   datetime.datetime(2009, 9, 20, tzinfo=UTC))
-    assert ids == [overlap[5].id]
-
-
-def test_newest_network_keeps_older_strokes_before_the_newer_one(database, provider, overlap):
-    engine, _ = database
-    ids = ids_read(engine, provider, datetime.datetime(2009, 8, 1, tzinfo=UTC),
-                   datetime.datetime(2009, 9, 1, 0, 6, tzinfo=UTC))
-    assert ids == [overlap[0].id, overlap[1].id]
 
 
 def test_the_reader_only_reads_its_provider(database, provider):
@@ -1032,7 +996,7 @@ def test_the_stored_filter_adds_ground_only_to_the_providers(name):
 
 
 @pytest.mark.parametrize("sql", [
-    pytest.param(lambda ground: readers.meteocat_strokes_sql(25831, {}, ground)[0], id="meteocat"),
+    pytest.param(lambda ground: readers.meteocat_strokes_sql(25831, ground), id="meteocat"),
     pytest.param(lambda ground: readers.fmi_strokes_sql(3067, ground), id="fmi"),
     pytest.param(lambda ground: readers.alaska_uswfs_strokes_sql(3338, ground), id="uswfs"),
 ])

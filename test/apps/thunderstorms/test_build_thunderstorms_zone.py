@@ -9,16 +9,25 @@ within 50 km of the network's nominal region (for MeteoCat, IGN's Catalonia).
 the Cellsearch tests' origin, so the zone reaches 70 km east of it.
 """
 
+import dataclasses
 import datetime
 import logging
 
+import numpy as np
 import pytest
 
 from sqlalchemy import text
 
 from gisfire_algorithms.thunderstorm import CellsearchParameters
+from gisfire_algorithms.thunderstorm import Strokes
+from gisfire_algorithms.thunderstorm import TimeDistanceParameters
 from src.apps.thunderstorms import build_thunderstorms as app
+from src.apps.thunderstorms import readers
+from src.apps.thunderstorms.zones import in_zone
+from src.apps.thunderstorms.zones import read_region
 
+from .test_build_thunderstorms import DAY
+from .test_build_thunderstorms import NEXT_DAY
 from .test_build_thunderstorms import ORIGIN
 from .test_build_thunderstorms import STORM
 from .test_build_thunderstorms import Stroke
@@ -145,3 +154,49 @@ def test_cellsearch_stores_the_flashes_of_the_zone_storms_only(database, catalon
         [1, 3]
     assert count(engine, "thunderstorm_cellsearch_flash") == 12
     assert experiment(engine).summary["cells_outside_zone"] == 1
+
+
+@pytest.mark.parametrize(("algorithm", "parameters"), [
+    (TIME_DISTANCE, TimeDistanceParameters(min_flashes=1)),
+    ("cellsearch_tuomi_larjavaara", CellsearchParameters(min_flashes=5)),
+], ids=[TIME_DISTANCE, "cellsearch_tuomi_larjavaara"])
+def test_a_run_given_its_strokes_and_zone_reads_neither_and_stores_the_same(
+        database, provider, catalonia, three_storms, monkeypatch, algorithm,  # noqa: F811
+        parameters):
+    """The sweep reads an episode's strokes once, from before every run's look-back, and
+    tests the zone once: a run given both reads neither, and stores what a run that reads
+    them stores. A flash 30 min before the start, out of the look-back (T 16 or 15 min), is
+    in the strokes given: the run leaves it out, as it does not read it."""
+    engine, _ = database
+    add_strokes(engine, provider, a_storm(400, DAY - datetime.timedelta(minutes=30), 1))
+    logger = logging.getLogger("test")
+    query = """
+        SELECT t.label, t.number_of_flashes, t.number_of_lightnings, t.area,
+               ST_AsText(t.concave_hull) AS hull,
+               array_agg(l.lightning_id ORDER BY l.lightning_id) AS strokes
+        FROM thunderstorm t JOIN thunderstorm_lightning l ON l.thunderstorm_id = t.id
+        GROUP BY t.id ORDER BY t.label"""
+    app.build_thunderstorms(engine, "MeteoCat", algorithm, parameters, DAY, NEXT_DAY, logger)
+    stored = rows(engine, query)
+    summary = experiment(engine).summary
+    reader = readers.READERS["MeteoCat"]
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM thunderstorm_experiment"))
+        batches = list(reader.read(connection, provider, DAY - datetime.timedelta(hours=1),
+                                   NEXT_DAY, 25831))
+        region = read_region(connection, "MeteoCat", 25831)
+    strokes = Strokes(*(np.concatenate([getattr(batch, name) for batch in batches])
+                        for name in ("ids", "flash_keys", "t", "x", "y", "error")))
+    zone_ids = strokes.ids[in_zone(region, strokes.x, strokes.y)]
+
+    def refused(*args, **kwargs):
+        raise AssertionError("read from the database")
+
+    monkeypatch.setitem(app.READERS, "MeteoCat", dataclasses.replace(reader, read=refused))
+    monkeypatch.setattr(app, "read_region", refused)
+    app.build_thunderstorms(engine, "MeteoCat", algorithm, parameters, DAY, NEXT_DAY, logger,
+                            strokes=strokes, zone_ids=zone_ids)
+    assert rows(engine, query) == stored
+    assert experiment(engine).summary == summary
+    assert [row.label for row in stored] == [1, 3]
+    assert (summary["activity_before_start"], summary["cells_outside_zone"]) == (False, 1)

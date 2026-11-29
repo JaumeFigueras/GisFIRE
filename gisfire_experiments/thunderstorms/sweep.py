@@ -84,12 +84,18 @@ Every combination of the lists is one run of the thunderstorm builder
 one thunderstorm experiment. A combination already stored for the period, from
 an earlier run of this script, is not run again, so an interrupted analysis
 goes on where it stopped. A run that fails stops the analysis; it stays stored
-as ``failed``, and is reported, until it is deleted.
+as ``failed``, and is reported, until it is deleted. A period with no strokes
+stops it too, before anything is run or stored (``--time`` as well).
 
 The runs keep only the thunderstorms with a zone flash, the builder's default
 (rule 2 of :doc:`/algorithms/thunderstorm_rules`): they cluster the whole
 network's strokes and store the storms that touch the network's zone, its
-nominal region plus 50 km (:mod:`src.apps.thunderstorms.zones`).
+nominal region plus 50 km (:mod:`src.apps.thunderstorms.zones`). The region is
+read once per run of this script and kept in memory: Finland's takes seconds to
+read and to index. A period's strokes are read once, from the grid's largest
+look-back before its start (the builder's, for ``activity_before_start``), and
+tested against the zone once; every run, the statistics and the shuffles of the
+period take them from memory.
 
 Each combination is logged with the progress of the whole analysis,
 ``Experiment 34 of 350 (episode 1 of 10, D 30 km, T 60 min)``: the total is
@@ -162,10 +168,17 @@ flashes, and everything else from its zone flashes only.
   their first flash to their last, all of them, in minutes.
 
 A thunderstorm's flashes are its linked strokes that represent a flash: the
-period's strokes are read once, as the builder reads and groups them, so the
-flashes are the points the algorithm clustered, and the duration runs from the
-first representative stroke to the last. Whether a flash is a zone flash is
-tested on all its strokes, with the zone of :mod:`src.apps.thunderstorms.zones`.
+period's strokes are those the builder reads and groups, so the flashes are the
+points the algorithm clustered, and the duration runs from the first
+representative stroke to the last. Whether a flash is a zone flash is tested on
+all its strokes, with the zone of :mod:`src.apps.thunderstorms.zones`.
+
+They are counted in memory (:func:`memory_storms`): the builder's run over the
+whole period at once (exact: the builder cuts its pieces at gaps longer than T
+only), whose storms are those it stores, and the zone flashes' concave hull
+with shapely, where the builder's is PostGIS's ``ST_ConcaveHull``. Both are
+GEOS's, and agree when the two use the same GEOS version (tested equal to the
+stored storms). ``isolated_pct`` does not depend on it.
 
 A thunderstorm with no area (fewer than three zone flashes, or all on a line)
 counts in ``thunderstorms`` and the duration, not in the density or the
@@ -203,13 +216,9 @@ rows do not depend on the other periods run. Each shuffle is made once, and
 every combination is run on it: they all have the same shuffles. Each is logged,
 ``Shuffle 2 of 30 (episode 1 of 10)``.
 
-A shuffled run is the builder's run over the whole period at once (exact: the
-builder cuts its pieces at gaps longer than T only), and its statistics are
-those of `Sensitivity analysis`_, counted in memory (:func:`memory_storms`) as
-they are for a stored run. The area is the zone flashes' concave hull with
-shapely, where the real runs' is PostGIS's ``ST_ConcaveHull``: both are GEOS's,
-and agree when the two use the same GEOS version. ``isolated_pct`` does not
-depend on it.
+A shuffled run's statistics are those of `Sensitivity analysis`_, counted in
+memory as the real runs' are (:func:`memory_storms`), on the period's strokes
+and zone already read and tested.
 
 The rows go to a second CSV file, named as the sensitivity's with ``_gap`` after
 the provider (see :func:`periods_csv_filename` and :func:`csv_filename`). It is
@@ -240,7 +249,7 @@ is copied, and only what it lacks is run. This is how values added to the grid
   others are run on the same shuffles. An old row is copied only from the seed
   of its shuffle in this run; another seed means that the period's flashes
   changed since the file was written, and the sweep stops. When the file holds
-  every combination of a period, its strokes are not even read.
+  every combination of a period, no shuffle is made.
 * Its pairs out of the grid are kept, after the grid's pairs in each block (the
   real rows, then each shuffle), and its episodes out of the periods file after
   the periods file's episodes, as they were.
@@ -593,10 +602,13 @@ def stored_experiment(connection: Connection, data_provider_id: int, provider: s
 
 def run_grid(engine: Engine, data_provider_id: int, provider: str,
              grid: list[Any], start: datetime.datetime,
-             end: datetime.datetime, logger: logging.Logger, done: int = 0,
-             total: int | None = None, episode: str | None = None) -> None:
+             end: datetime.datetime, strokes: Strokes | None, zone_ids: np.ndarray | None,
+             logger: logging.Logger, done: int = 0, total: int | None = None,
+             episode: str | None = None) -> None:
     """Run every combination not stored yet; a failed run raises.
 
+    Every run takes the period's ``strokes`` and ``zone_ids``, read and tested once
+    for the whole grid (see :func:`sensitivity`).
     Each one is logged as ``Experiment n of total (episode, parameters)``: ``done``
     experiments came before this grid (those of the episodes before, with
     ``--periods``), ``total`` is the whole run's (the grid's by default), and
@@ -616,7 +628,8 @@ def run_grid(engine: Engine, data_provider_id: int, provider: str,
         logger.info("%s", progress)
         try:
             _, wall_time_s, cpu_time_s = build_thunderstorms(
-                engine, provider, algorithm_of(parameters), parameters, start, end, logger)
+                engine, provider, algorithm_of(parameters), parameters, start, end, logger,
+                strokes=strokes, zone_ids=zone_ids)
         except Exception as error:
             raise RuntimeError(f"{progress} failed: {error}") from error
         logger.info("%s: computation time %.4f s wall, %.4f s CPU", progress, wall_time_s,
@@ -687,7 +700,7 @@ def read_periods(path: Path) -> list[Period]:
 
 @dataclass(frozen=True)
 class Storm:
-    """One stored thunderstorm, as the statistics need it (rule 2 of the thunderstorm rules).
+    """One thunderstorm, as the statistics need it (rule 2 of the thunderstorm rules).
 
     Attributes
     ----------
@@ -710,45 +723,6 @@ class FlashCounts:
 
     clustered: int
     discarded: int
-
-
-#: Every stored thunderstorm of an experiment: its zone flashes, its duration from
-#: all its flashes, and the zone flashes' concave hull.
-#: Its flashes are its linked strokes that represent one, staged with their zone
-#: flag and their coordinates in ``representative_stroke``.
-STORMS_SQL = """
-SELECT s.zone_flashes, s.duration_min,
-       CASE WHEN GeometryType(s.hull) = 'POLYGON' THEN ST_Area(s.hull) / 1e6 END AS hull_area_km2
-FROM (
-    SELECT t.id,
-           count(*) FILTER (WHERE r.zone) AS zone_flashes,
-           EXTRACT(EPOCH FROM max(l.date_time) - min(l.date_time)) / 60.0 AS duration_min,
-           ST_ConcaveHull(ST_Collect(ST_SetSRID(ST_MakePoint(r.x, r.y), :srid)
-                                     ORDER BY r.id) FILTER (WHERE r.zone),
-                          :ratio, :allow_holes) AS hull
-    FROM thunderstorm AS t
-    JOIN thunderstorm_lightning AS link ON link.thunderstorm_id = t.id
-    JOIN representative_stroke AS r ON r.id = link.lightning_id
-    JOIN lightning AS l ON l.id = link.lightning_id
-    WHERE t.experiment_id = :experiment_id
-    GROUP BY t.id
-) AS s
-ORDER BY s.id
-"""
-
-
-def stored_storms(connection: Connection, experiment_id: int, srid: int) -> list[Storm]:
-    """The experiment's thunderstorms; their zone flashes' area is the concave hull's
-    (with the builder's hull settings, in ``srid``, the staged points' CRS), for every
-    algorithm."""
-    rows = connection.execute(text(STORMS_SQL), {
-        "experiment_id": experiment_id, "srid": srid,
-        "ratio": float(DEFAULT_HULL_PARAMETERS["ratio"]),
-        "allow_holes": bool(DEFAULT_HULL_PARAMETERS["allow_holes"])})
-    return [Storm(flashes=row.zone_flashes,
-                  area_km2=None if row.hull_area_km2 is None else float(row.hull_area_km2),
-                  duration_min=float(row.duration_min))
-            for row in rows]
 
 
 def zone_flash_counts(flashes: Flashes, zone: np.ndarray, max_error_km: float | None) -> FlashCounts:
@@ -786,40 +760,6 @@ def thunderstorm_statistics(storms: list[Storm], counts: FlashCounts) -> dict[st
         "duration_median_min": statistics.median(
             storm.duration_min for storm in kept) if kept else None,
     }
-
-
-def experiment_statistics(engine: Engine, data_provider_id: int, provider: str,
-                          experiments: dict[Any, int], start: datetime.datetime,
-                          end: datetime.datetime,
-                          logger: logging.Logger) -> dict[Any, dict[str, Any]]:
-    """For every experiment, its statistics, by rule 2 of the thunderstorm rules.
-
-    The period's strokes are read once, as the builder reads and groups them: a
-    thunderstorm's flashes are its linked strokes that represent one, and its
-    zone flashes those with any stroke in the provider's zone.
-    """
-    if not experiments:
-        return {}
-    strokes = read_strokes(engine, data_provider_id, provider, start, end)
-    flashes = strokes_to_flashes(strokes)
-    results = {}
-    counts: dict[float | None, FlashCounts] = {}
-    with engine.connect() as connection:
-        zone = zone_stroke_counts(flashes, in_zone(read_region(connection, provider),
-                                                   strokes.x, strokes.y)) > 0
-        writers._stage(connection, "representative_stroke",
-                       "id integer, zone boolean, x double precision, y double precision",
-                       zip(flashes.representative_id.tolist(), zone.tolist(), flashes.x.tolist(),
-                           flashes.y.tolist()))
-        for parameters, experiment_id in experiments.items():
-            error_km = getattr(parameters, "max_location_error_km", None)
-            if error_km not in counts:
-                counts[error_km] = zone_flash_counts(flashes, zone, error_km)
-            storms = stored_storms(connection, experiment_id, parameters.srid)
-            results[parameters] = thunderstorm_statistics(storms, counts[error_km])
-        connection.rollback()
-    logger.info("Statistics of %d experiment(s) computed", len(results))
-    return results
 
 
 # --------------------------------------------------------------------------
@@ -897,6 +837,10 @@ def time_analysis(engine: Engine, data_provider_id: int, args: argparse.Namespac
                   grid: list[Any], logger: logging.Logger) -> int:
     """Time every combination and write the two CSV files; nothing goes to the database."""
     flashes = read_flashes(engine, data_provider_id, args.provider, args.start, args.end)
+    if not len(flashes):
+        logger.error("No strokes from %s to %s: nothing to process", args.start.isoformat(),
+                     args.end.isoformat())
+        return 1
     logger.info("%d flash(es) read; timing %s %d time(s) on every combination, after a "
                 "warm-up round", len(flashes), args.algorithm, args.iterations)
     samples = time_runs(flashes, grid, args.iterations, logger)
@@ -984,7 +928,8 @@ def memory_storms(strokes: Strokes, zone_ids: np.ndarray,
     """One run in memory, and its thunderstorms and zone flashes as the statistics need them.
 
     The algorithm's run is the builder's (``ALGORITHMS``), over all ``strokes`` at
-    once; each storm is then what :data:`STORMS_SQL` reads of a stored one. Its flashes
+    once (exact: the builder cuts its pieces at gaps longer than T only), and each
+    storm is the one it stores. Its flashes
     are its linked strokes that represent one, its zone flashes those with a stroke in
     ``zone_ids`` (the ids of the strokes in the zone), its area their concave hull's
     (shapely, with the builder's hull settings, points in id order as ``ST_Collect``
@@ -1020,21 +965,22 @@ def memory_storms(strokes: Strokes, zone_ids: np.ndarray,
     return storms, counts
 
 
-def gap_rows(engine: Engine, data_provider_id: int, args: argparse.Namespace, grid: list[Any],
-             start: datetime.datetime, end: datetime.datetime, complete: dict[Any, int],
-             results: dict[Any, dict[str, Any]], logger: logging.Logger,
-             episode: str | None = None, old: list[list[str]] | None = None) -> list[list[Any]]:
-    """``--gap``'s rows of ``[start, end)``, from ``run`` on (see :data:`GAP_COLUMNS`).
+def gap_rows(args: argparse.Namespace, grid: list[Any], strokes: Strokes, zone_ids: np.ndarray,
+             complete: dict[Any, int], results: dict[Any, dict[str, Any]],
+             logger: logging.Logger, episode: str | None = None,
+             old: list[list[str]] | None = None) -> list[list[Any]]:
+    """``--gap``'s rows of a period, from ``run`` on (see :data:`GAP_COLUMNS`).
 
     First its real runs, ``complete`` and ``results`` as :func:`sensitivity` returns
-    them; then, for each of ``args.shuffles`` shuffles of the period's strokes (the
+    them; then, for each of ``args.shuffles`` shuffles of the period's ``strokes`` (the
     first from ``args.seed``, each next one from where the last stopped), every
     combination of ``grid``, run and counted in memory (:func:`memory_storms`). Every
-    row carries the period's zone flashes.
+    row carries the period's zone flashes, those with a stroke in ``zone_ids``.
+    Both are :func:`sensitivity`'s, read and tested once.
 
     ``old`` holds the period's rows of the gap file already there (from ``run`` on,
     checked by :func:`gap_file_blocks`). A combination with shuffled rows there is
-    copied, not run again; when every one is, the strokes are not read. A pair of
+    copied, not run again; when every one is, no shuffle is made. A pair of
     ``old`` not in ``grid`` is kept as it was, after the grid's pairs in each block
     (the real rows, then each shuffle). An old row is copied only from the seed of
     its shuffle in this run: another means that the period's flashes changed
@@ -1068,11 +1014,6 @@ def gap_rows(engine: Engine, data_provider_id: int, args: argparse.Namespace, gr
         return old_shuffled[pair, str(seed)]
 
     if new:
-        strokes = read_strokes(engine, data_provider_id, args.provider, start, end)
-        with engine.connect() as connection:
-            region = read_region(connection, args.provider)
-            connection.rollback()
-        zone_ids = strokes.ids[in_zone(region, strokes.x, strokes.y)]
         flashes: Any = int(np.count_nonzero(zone_stroke_counts(strokes_to_flashes(strokes),
                                                                np.isin(strokes.ids, zone_ids))))
     else:
@@ -1310,12 +1251,18 @@ def write_time_runs_csv(path: Path, samples: dict[Any, list[tuple[float, float]]
 
 
 def sensitivity(engine: Engine, data_provider_id: int, args: argparse.Namespace, grid: list[Any],
-                start: datetime.datetime, end: datetime.datetime, logger: logging.Logger,
-                done: int = 0, total: int | None = None, episode: str | None = None
-                ) -> tuple[dict[Any, int], dict[Any, dict[str, Any]], bool]:
+                start: datetime.datetime, end: datetime.datetime, region: shapely.Geometry,
+                logger: logging.Logger, done: int = 0, total: int | None = None,
+                episode: str | None = None
+                ) -> tuple[dict[Any, int], dict[Any, dict[str, Any]], bool, Strokes, np.ndarray]:
     """Run the grid over ``[start, end)`` and compute the statistics of its complete runs.
 
-    ``done``, ``total`` and ``episode`` are :func:`run_grid`'s, for the progress.
+    The period's strokes are read once, from the grid's largest look-back before
+    ``start`` (the builder's, for ``activity_before_start``), and those of
+    ``[start, end)`` are tested against the zone of ``region`` (the provider's, read
+    once for the whole sweep) once: every run and the statistics (in memory,
+    :func:`memory_storms`) take them from memory. ``done``, ``total`` and
+    ``episode`` are :func:`run_grid`'s, for the progress.
 
     Returns
     -------
@@ -1325,14 +1272,28 @@ def sensitivity(engine: Engine, data_provider_id: int, args: argparse.Namespace,
         Their statistics, by combination.
     unfinished : bool
         Whether a combination is not stored, or not complete (each is logged).
+    strokes : Strokes
+        The strokes of ``[start, end)``, for the shuffles.
+    zone_ids : numpy.ndarray
+        The ids of those in the zone.
 
     Raises
     ------
     RuntimeError
-        If a run fails.
+        If the period has no strokes, or a run fails.
     """
-    run_grid(engine, data_provider_id, args.provider, grid, start, end, logger, done, total,
-             episode)
+    lookback = max(ALGORITHMS[algorithm_of(parameters)].gap_s(parameters) for parameters in grid)
+    read = read_strokes(engine, data_provider_id, args.provider,
+                        start - datetime.timedelta(seconds=lookback), end)
+    first = int(np.searchsorted(read.t, start.timestamp()))
+    strokes = Strokes(*(getattr(read, name)[first:]
+                        for name in ("ids", "flash_keys", "t", "x", "y", "error")))
+    if not len(strokes):
+        raise RuntimeError(f"No strokes from {start.isoformat()} to {end.isoformat()}: "
+                           f"nothing to process")
+    zone_ids = strokes.ids[in_zone(region, strokes.x, strokes.y)]
+    run_grid(engine, data_provider_id, args.provider, grid, start, end, read, zone_ids, logger,
+             done, total, episode)
     experiments = experiment_ids(engine, data_provider_id, args.provider, grid, start, end)
     unfinished = {parameters: stored for parameters, stored in experiments.items()
                   if stored is None or stored[1] != "complete"}
@@ -1343,9 +1304,10 @@ def sensitivity(engine: Engine, data_provider_id: int, args: argparse.Namespace,
                 if parameters not in unfinished}
     logger.info("%d of %d combinations complete; their experiment ids: %s", len(complete),
                 len(grid), sorted(complete.values()))
-    results = experiment_statistics(engine, data_provider_id, args.provider, complete, start, end,
-                                    logger)
-    return complete, results, bool(unfinished)
+    results = {parameters: thunderstorm_statistics(*memory_storms(strokes, zone_ids, parameters))
+               for parameters in complete}
+    logger.info("Statistics of %d experiment(s) computed", len(results))
+    return complete, results, bool(unfinished), strokes, zone_ids
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1385,6 +1347,11 @@ def main(argv: list[str] | None = None) -> int:
             return time_analysis(engine, data_provider_id, args, grid, logger)
         gap_written = 0
         try:
+            # The zone's polygon, read once and kept in memory for every run, the statistics
+            # and the shuffles (Finland's takes seconds to read and to index).
+            with engine.connect() as connection:
+                region = read_region(connection, args.provider)
+                connection.rollback()
             if args.gap:
                 # Written to <name>.part, episode by episode (a grid's shuffled rows are too
                 # many to keep), from what the gap file already there holds and what is new;
@@ -1410,17 +1377,17 @@ def main(argv: list[str] | None = None) -> int:
                                 period.episode, number, len(periods), period.start.isoformat(),
                                 period.end.isoformat(), period.run_start.isoformat(),
                                 period.run_end.isoformat())
-                    complete, results, incomplete = sensitivity(
+                    complete, results, incomplete, strokes, zone_ids = sensitivity(
                         engine, data_provider_id, args, grid, period.run_start, period.run_end,
-                        logger, done=(number - 1) * len(grid), total=len(grid) * len(periods),
+                        region, logger, done=(number - 1) * len(grid),
+                        total=len(grid) * len(periods),
                         episode=f"episode {number} of {len(periods)}")
                     collected.append((period, complete, results))
                     unfinished = unfinished or incomplete
                     if args.gap:
                         old = ([row[3:] for row in _gap_block(gap_path, blocks[period.episode])]
                                if period.episode in blocks else None)
-                        rows = gap_rows(engine, data_provider_id, args, grid, period.run_start,
-                                        period.run_end, complete, results, logger,
+                        rows = gap_rows(args, grid, strokes, zone_ids, complete, results, logger,
                                         episode=f"episode {number} of {len(periods)}", old=old)
                         _append(part, [[period.episode, period.start.isoformat(),
                                         period.end.isoformat(), *row] for row in rows])
@@ -1440,8 +1407,8 @@ def main(argv: list[str] | None = None) -> int:
                 write_periods_csv(path, collected, algorithm=args.algorithm)
                 written = sum(len(complete) for _, complete, _ in collected)
             else:
-                complete, results, unfinished = sensitivity(
-                    engine, data_provider_id, args, grid, args.start, args.end, logger)
+                complete, results, unfinished, strokes, zone_ids = sensitivity(
+                    engine, data_provider_id, args, grid, args.start, args.end, region, logger)
                 path = args.output_dir / csv_filename(args.provider, args.start, args.end,
                                                       algorithm=args.algorithm,
                                                       defaults=args.defaults)
@@ -1449,8 +1416,8 @@ def main(argv: list[str] | None = None) -> int:
                 written = len(complete)
                 if args.gap:
                     old = _gap_block(gap_path, blocks[None]) if None in blocks else None
-                    rows = gap_rows(engine, data_provider_id, args, grid, args.start, args.end,
-                                    complete, results, logger, old=old)
+                    rows = gap_rows(args, grid, strokes, zone_ids, complete, results, logger,
+                                    old=old)
                     _append(part, rows)
                     gap_written = len(rows)
             if args.gap:

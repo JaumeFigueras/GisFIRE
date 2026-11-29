@@ -589,19 +589,18 @@ def pieces(batches: Iterator[Strokes], gap_s: float, piece_strokes: int) -> Iter
         yield pending
 
 
-def keep_zone_storms(piece: Piece, strokes: Strokes, region: shapely.Geometry) -> tuple[Piece, int]:
+def keep_zone_storms(piece: Piece, zone_ids: np.ndarray) -> tuple[Piece, int]:
     """The piece with only its kept cells that have a zone flash, and how many it lost.
 
     Rule 2 of the thunderstorm rules: a thunderstorm is built from the whole
     network's strokes, and kept only with at least one **zone flash**, a flash
-    with any of its strokes within 50 km of the region (``region``, in the CRS of
-    ``strokes``). Every stroke of a kept cell's flashes is linked to it, so a cell
-    has a zone flash when one of its linked strokes is in the zone. The cells
-    left out keep their labels out of the numbering, as those under N_min do; a
-    kept cell is written whole.
+    with any of its strokes within 50 km of the region (``zone_ids``: the ids of
+    the strokes in the zone). Every stroke of a kept cell's flashes is linked to
+    it, so a cell has a zone flash when one of its linked strokes is in the zone.
+    The cells left out keep their labels out of the numbering, as those under
+    N_min do; a kept cell is written whole.
     """
-    inside = in_zone(region, strokes.x, strokes.y)
-    linked_inside = np.isin(piece.cells.link_lightning_id, strokes.ids[inside])
+    linked_inside = np.isin(piece.cells.link_lightning_id, zone_ids)
     labels = np.unique(piece.cells.link_label[linked_inside])
     cells = piece.cells.only(labels)
     specific = None if piece.specific is None else piece.specific.only(labels)
@@ -654,12 +653,22 @@ def build_thunderstorms(engine: Engine, provider: str, algorithm_key: str, param
                         logger: logging.Logger, dry_run: bool = False,
                         piece_strokes: int | None = None,
                         cloud_to_ground_only: bool = True,
-                        zone: bool = True) -> tuple[dict[str, Any], float, float]:
+                        zone: bool = True,
+                        strokes: Strokes | None = None,
+                        zone_ids: np.ndarray | None = None
+                        ) -> tuple[dict[str, Any], float, float]:
     """Run one experiment and store it.
 
     Only cloud-to-ground strokes are read unless ``cloud_to_ground_only`` is
     false. With ``zone`` (the default) only the thunderstorms with a zone flash
     are stored, as rule 2 of the thunderstorm rules says (see :func:`keep_zone_storms`).
+
+    The sweep reads an episode's strokes and tests its zone once, for all its runs.
+    ``strokes``, when given, are the strokes to read, as the reader returns them
+    (in ``parameters.srid``, sorted by time and id), from the algorithm's look-back
+    before ``start`` or earlier up to ``end``; the database is then not read for
+    them. ``zone_ids``, when given, are the ids of the strokes in the zone (see
+    :func:`~src.apps.thunderstorms.zones.in_zone`), and the region is not read.
 
     Returns
     -------
@@ -688,7 +697,9 @@ def build_thunderstorms(engine: Engine, provider: str, algorithm_key: str, param
     with engine.connect() as reading, engine.connect() as writing:
         data_provider_id = provider_id(writing, reader)
         region = None
-        if zone:
+        if not zone:
+            zone_ids = None
+        elif zone_ids is None:
             try:
                 region = read_region(writing, provider, parameters.srid)
             except RuntimeError as error:
@@ -715,7 +726,7 @@ def build_thunderstorms(engine: Engine, provider: str, algorithm_key: str, param
             summary, wall_time_s, cpu_time_s = _run(
                 reading, writing, reader, algorithm, parameters, data_provider_id, experiment_id,
                 start, end, gap_s, hull_parameters, piece_strokes, logger, dry_run,
-                cloud_to_ground_only, region)
+                cloud_to_ground_only, region, strokes, zone_ids)
             writers.complete_experiment(writing, experiment_id, summary)
             if dry_run:
                 writing.rollback()
@@ -737,12 +748,15 @@ def _run(reading: Connection, writing: Connection, reader: StrokeReader, algorit
          parameters: Any, data_provider_id: int, experiment_id: int, start: datetime.datetime,
          end: datetime.datetime, gap_s: float, hull_parameters: dict[str, Any],
          piece_strokes: int, logger: logging.Logger, dry_run: bool,
-         cloud_to_ground_only: bool,
-         region: shapely.Geometry | None) -> tuple[dict[str, Any], float, float]:
+         cloud_to_ground_only: bool, region: shapely.Geometry | None,
+         given: Strokes | None,
+         zone_ids: np.ndarray | None) -> tuple[dict[str, Any], float, float]:
     """Stream, cluster and write every piece; the run's summary and computation time.
 
-    With a ``region``, only the cells with a zone flash are written.
+    With a ``region`` or ``zone_ids``, only the cells with a zone flash are written.
+    The strokes are read unless ``given``.
     """
+    zone = region is not None or zone_ids is not None
     srid = parameters.srid
     started = time.monotonic()
     summary: dict[str, Any] | None = None
@@ -762,13 +776,19 @@ def _run(reading: Connection, writing: Connection, reader: StrokeReader, algorit
     # whether the period may cut a cell at its start (``activity_before_start``).
     lookback = start - datetime.timedelta(seconds=gap_s)
     before: list[Strokes] = []
-    batches = split_before(reader.read(reading, data_provider_id, lookback, end, srid,
-                                       cloud_to_ground_only=cloud_to_ground_only),
-                           start.timestamp(), before)
+    if given is None:
+        read = reader.read(reading, data_provider_id, lookback, end, srid,
+                           cloud_to_ground_only=cloud_to_ground_only)
+    else:
+        read = iter([_take(given, slice(int(np.searchsorted(given.t, lookback.timestamp())),
+                                        None))])
+    batches = split_before(read, start.timestamp(), before)
     for strokes in pieces(batches, gap_s, piece_strokes):
         piece = algorithm.run(strokes, parameters, next_label)
-        if region is not None:
-            piece, dropped = keep_zone_storms(piece, strokes, region)
+        if zone:
+            inside = (zone_ids if zone_ids is not None
+                      else strokes.ids[in_zone(region, strokes.x, strokes.y)])
+            piece, dropped = keep_zone_storms(piece, inside)
             outside_zone += dropped
         writers.write_cells(writing, experiment_id, piece.cells, hull_parameters)
         if algorithm.write_specific is not None:
@@ -798,7 +818,7 @@ def _run(reading: Connection, writing: Connection, reader: StrokeReader, algorit
 
     summary = {**summary, "strokes_total": strokes_total, "cells_open_at_end": open_at_end,
                "activity_before_start": activity_before_start}
-    if region is not None:
+    if zone:
         summary["cells_outside_zone"] = outside_zone
         logger.info("%d thunderstorm(s) with no flash in the zone not stored", outside_zone)
     if open_at_end:

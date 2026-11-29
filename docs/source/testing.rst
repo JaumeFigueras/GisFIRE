@@ -92,8 +92,7 @@ The folder's ``README.md`` says why this day and gives the citation.
 MeteoCat strokes are in the repository. What is MeteoCat's own is tested on synthetic
 strokes, in tests that always run:
 
-- the reader: the flash key that folds in the network version, the "newest network"
-  filter, the 25831 projection;
+- the reader: network version 2 only, the 25831 projection;
 - the importer, in ``test/apps/imports/lightnings/catalonia_meteocat/``;
 - the model.
 

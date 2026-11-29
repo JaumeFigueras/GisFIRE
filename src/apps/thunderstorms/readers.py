@@ -34,21 +34,18 @@ filter alone, as every run did before the ground filter existed.
 MeteoCat
 --------
 
-* **Flash key**: ``network_version · 10¹⁰ + flash_id``. The two networks number
-  their flashes independently (see :mod:`src.providers.catalonia_meteocat`),
-  and a flash id is never reused across days within a network.
+* **Network**: version 2 only (``network_version = 2``). Version 1 runs until
+  2009-09-29 and reports September 2009 again (see
+  :mod:`src.providers.catalonia_meteocat`), so MeteoCat periods start after it.
+* **Flash key**: ``flash_id``; a flash id is never reused across days within a
+  network.
 * **Location error**: ``ellipse_major_axis`` as published, in metres.
 * **Coordinates**: the published ETRS89 point projected to the requested CRS.
   For EPSG:25831 the expression is exactly the indexed one
   (:data:`~src.providers.catalonia_meteocat.lightning.GEOMETRY_25831`).
 * **Filter** ``{"network": "newest"}`` (plus the ground filter, which drops
-  nothing: MeteoCat's strokes are all ground strokes): the networks overlap in
-  time (version 1 runs until 2009-09-29 23:59 UTC, version 2 starts on
-  2009-09-01 00:06 UTC), and the same discharge located twice would make two
-  flashes. A stroke of a network is dropped at or after the **first stroke of
-  any newer network**. That instant is read from the database, not hard-coded,
-  and does not depend on the run window: September 2009 is version 2 only,
-  whichever period is asked for.
+  nothing: MeteoCat's strokes are all ground strokes), the name it is stored
+  under: the newest network is version 2.
 * **Default CRS**: EPSG:25831, ETRS89 / UTM 31N.
 
 FMI
@@ -126,10 +123,6 @@ from src.providers.finland_fmi.lightning import GEOMETRY_3067
 #: How many rows the server-side cursor hands over at a time.
 FETCH_SIZE = 50_000
 
-#: The factor that folds MeteoCat's ``(network_version, flash_id)`` into one key.
-#: Flash ids are 32-bit integers, below it.
-METEOCAT_FLASH_KEY_FACTOR = 10_000_000_000
-
 #: The error read for a stroke whose error is not known (USWFS's semi-major axis
 #: published as 0), in metres: the largest finite float, so that no E_max keeps
 #: it. ``Strokes`` refuses infinities.
@@ -142,19 +135,9 @@ CLOUD_TO_GROUND_FILTER: dict[str, Any] = {"cloud_to_ground": True}
 #: The condition a ground-only read adds to its query.
 CLOUD_TO_GROUND_SQL = "\n  AND l.cloud_to_ground"
 
-#: The first stroke of each MeteoCat network.
-METEOCAT_NETWORK_STARTS_SQL = """
-SELECT m.network_version, min(l.date_time)
-FROM meteocat_lightning AS m
-JOIN lightning AS l ON l.id = m.id
-WHERE l.data_provider_id = :provider_id
-GROUP BY m.network_version
-ORDER BY m.network_version
-"""
-
 METEOCAT_STROKES_SQL = """
 SELECT l.id,
-       CAST(m.network_version AS bigint) * {factor} + m.flash_id AS flash_key,
+       CAST(m.flash_id AS bigint) AS flash_key,
        CAST(EXTRACT(EPOCH FROM l.date_time) AS double precision) AS t,
        ST_X(p.point) AS x,
        ST_Y(p.point) AS y,
@@ -163,7 +146,8 @@ FROM lightning AS l
 JOIN meteocat_lightning AS m ON m.id = l.id
 CROSS JOIN LATERAL (SELECT {point} AS point) AS p
 WHERE l.data_provider_id = :provider_id
-  AND l.date_time >= :start AND l.date_time < :end{network}{ground}
+  AND l.date_time >= :start AND l.date_time < :end
+  AND m.network_version = 2{ground}
 ORDER BY l.date_time, l.id
 """
 
@@ -233,35 +217,13 @@ def ground_sql(cloud_to_ground_only: bool) -> str:
     return CLOUD_TO_GROUND_SQL if cloud_to_ground_only else ""
 
 
-def meteocat_network_cutoffs(connection: Connection, provider_id: int) -> dict[int, datetime.datetime]:
-    """For each MeteoCat network with a newer one, the instant its strokes stop counting.
-
-    That instant is the first stroke of any newer network. The newest network
-    has no cutoff.
-    """
-    starts = list(connection.execute(text(METEOCAT_NETWORK_STARTS_SQL),
-                                     {"provider_id": provider_id}))
-    cutoffs = {}
-    for index, (version, _) in enumerate(starts):
-        newer = [start for _, start in starts[index + 1:]]
-        if newer:
-            cutoffs[version] = min(newer)
-    return cutoffs
-
-
-def meteocat_strokes_sql(srid: int, cutoffs: dict[int, datetime.datetime],
-                         cloud_to_ground_only: bool = True) -> tuple[str, dict[str, Any]]:
-    """The query and the parameters it binds besides the provider and the period."""
+def meteocat_strokes_sql(srid: int, cloud_to_ground_only: bool = True) -> str:
+    """The query for MeteoCat's strokes in ``srid``."""
     if srid == catalonia_meteocat.PROJECTED_SRID:
         point = GEOMETRY_25831.format(column="m.geometry_etrs89")
     else:
         point = f"ST_Transform(m.geometry_etrs89, {int(srid)})"
-    network = "".join(
-        f"\n  AND NOT (m.network_version = {int(version)} AND l.date_time >= :cutoff_{int(version)})"
-        for version in sorted(cutoffs))
-    sql = METEOCAT_STROKES_SQL.format(factor=METEOCAT_FLASH_KEY_FACTOR, point=point, network=network,
-                                      ground=ground_sql(cloud_to_ground_only))
-    return sql, {f"cutoff_{int(version)}": cutoff for version, cutoff in cutoffs.items()}
+    return METEOCAT_STROKES_SQL.format(point=point, ground=ground_sql(cloud_to_ground_only))
 
 
 def strokes_from_rows(rows: list[Any]) -> Strokes:
@@ -282,7 +244,7 @@ def _stream(connection: Connection, sql: str, parameters: dict[str, Any],
     # Streaming is asked for on this statement only: Connection.execution_options()
     # would change the connection in place, and every later query on it would
     # then run through a server-side cursor, where PostgreSQL plans no parallel
-    # workers (the network starts take three times as long).
+    # workers.
     result = connection.execute(text(sql), parameters,
                                 execution_options={"stream_results": True,
                                                    "yield_per": fetch_size})
@@ -293,7 +255,7 @@ def _stream(connection: Connection, sql: str, parameters: dict[str, Any],
 def read_meteocat_strokes(connection: Connection, provider_id: int, start: datetime.datetime,
                           end: datetime.datetime, srid: int, fetch_size: int | None = None, *,
                           cloud_to_ground_only: bool = True) -> Iterator[Strokes]:
-    """MeteoCat's strokes of ``[start, end)``, newest network only, in batches.
+    """MeteoCat's strokes of ``[start, end)``, network version 2 only, in batches.
 
     Parameters
     ----------
@@ -316,12 +278,9 @@ def read_meteocat_strokes(connection: Connection, provider_id: int, start: datet
         Consecutive batches in ``(date_time, id)`` order; none for an empty
         period.
     """
-    fetch_size = fetch_size or FETCH_SIZE
-    sql, extra = meteocat_strokes_sql(srid, meteocat_network_cutoffs(connection, provider_id),
-                                      cloud_to_ground_only)
-    yield from _stream(connection, sql,
-                       {"provider_id": provider_id, "start": start, "end": end, **extra},
-                       fetch_size)
+    yield from _stream(connection, meteocat_strokes_sql(srid, cloud_to_ground_only),
+                       {"provider_id": provider_id, "start": start, "end": end},
+                       fetch_size or FETCH_SIZE)
 
 
 def fmi_strokes_sql(srid: int, cloud_to_ground_only: bool = True) -> str:

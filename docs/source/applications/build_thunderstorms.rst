@@ -97,19 +97,14 @@ inserted as ``running`` and committed, so it is visible while the run goes on.
 thunderstorms/readers.py``), streamed with a server-side cursor in batches of 50,000.
 For MeteoCat:
 
-- the **flash** is ``(network_version, flash_id)``, folded into one key, so the two
-  networks' flash numbers never collide;
+- only **network version 2** is read; the **flash** is ``flash_id``;
 - the **location error** is ``ellipse_major_axis`` as published, in metres;
 - the **coordinates** are the ETRS89 point projected to the algorithm's CRS — for
   EPSG:25831, exactly the expression of the indexed ``v_meteocat_lightning_25831``;
-- the filter, stored as ``lightning_filter = {"network": "newest"}`` (plus the ground
-  filter, which drops nothing here: MeteoCat's strokes are all ground strokes), handles the
-  month
-  the two networks overlap (version 1 until 2009-09-29 23:59 UTC, version 2 from
-  2009-09-01 00:06 UTC), where the same discharge located twice would make two flashes:
-  a network's strokes are **dropped from the first stroke of any newer network on**.
-  That instant is read from the database, not from the run window, so September 2009
-  is version 2 only whichever period is asked for.
+- the filter is stored as ``lightning_filter = {"network": "newest"}`` (plus the ground
+  filter, which drops nothing here: MeteoCat's strokes are all ground strokes): the
+  newest network is version 2. Version 1 runs until 2009-09-29 and reports September
+  2009 again, so MeteoCat periods start after it.
 
 For FMI:
 

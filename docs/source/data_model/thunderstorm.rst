@@ -22,7 +22,7 @@ Two runs, one after the other
 **An experiment clusters the strokes.**
 :class:`~src.data_model.thunderstorm.ThunderstormExperiment` records the provider, the
 period of strokes read (half-open), the filter applied to them (for MeteoCat,
-``{"network": "newest"}``: the newest network where the two overlap; for FMI and the
+``{"network": "newest"}``: network version 2 only; for FMI and the
 Alaska network, ``{}``),
 the algorithm and
 its parameters, and the concave-hull settings. The algorithm is free text and the
