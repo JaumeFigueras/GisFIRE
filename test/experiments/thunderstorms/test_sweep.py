@@ -1200,7 +1200,8 @@ def test_the_gap_file_of_a_period_has_no_episode_columns(database, tmp_path, mon
     assert records[2]["seed"] == records[3]["seed"] == "7"
     assert [record.getMessage() for record in caplog.records
             if record.getMessage().startswith("Shuffle ")] == [
-        "Shuffle 1 of 3", "Shuffle 2 of 3", "Shuffle 3 of 3"]
+        "Shuffle 1 of 3: 2 combination(s)", "Shuffle 2 of 3: 2 combination(s)",
+        "Shuffle 3 of 3: 2 combination(s)"]
 
 
 def test_shuffling_the_times_breaks_the_storms_up(database, tmp_path, monkeypatch):

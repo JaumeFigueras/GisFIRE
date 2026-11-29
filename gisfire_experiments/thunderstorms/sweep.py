@@ -213,8 +213,9 @@ first shuffle starts at ``--seed`` (default 24061117, from 1 to 2³¹ − 2), an
 each next one where the last stopped: with this generator consecutive seeds
 would give related shuffles. Every period starts again from ``--seed``, so its
 rows do not depend on the other periods run. Each shuffle is made once, and
-every combination is run on it: they all have the same shuffles. Each is logged,
-``Shuffle 2 of 30 (episode 1 of 10)``.
+every combination is run on it: they all have the same shuffles. Each is logged
+with the number of combinations run on it, ``Shuffle 2 of 30 (episode 1 of 10):
+1080 combination(s)``.
 
 A shuffled run's statistics are those of `Sensitivity analysis`_, counted in
 memory as the real runs' are (:func:`memory_storms`), on the period's strokes
@@ -1026,8 +1027,8 @@ def gap_rows(args: argparse.Namespace, grid: list[Any], strokes: Strokes, zone_i
     seed: Any = args.seed
     for number in range(1, args.shuffles + 1):
         if new:
-            logger.info("Shuffle %d of %d%s", number, args.shuffles,
-                        f" ({episode})" if episode else "")
+            logger.info("Shuffle %d of %d%s: %d combination(s)", number, args.shuffles,
+                        f" ({episode})" if episode else "", len(new))
             shuffled, next_seed_ = shuffle_times(strokes, seed)
         else:
             seed = chain[number - 1]
