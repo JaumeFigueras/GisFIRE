@@ -1426,7 +1426,7 @@ def episodes_file_records(path: Path) -> list[dict[str, str]]:
 def test_adding_a_pair_runs_only_it_and_writes_a_fresh_run_s_file(database, tmp_path, monkeypatch,
                                                                   periods):
     """D 10, then D 10 and 20: only D 20 is shuffled (each period's statistics count both
-    in memory, once), the old file is kept as .old, and the new one is the file of a run of
+    in memory, once), the old file is kept as .1.old, and the new one is the file of a run of
     both from scratch."""
     engine, arguments = database
     grid_of(monkeypatch, [10])
@@ -1443,10 +1443,40 @@ def test_adding_a_pair_runs_only_it_and_writes_a_fresh_run_s_file(database, tmp_
     computed = computed_distances(monkeypatch)
     assert gap_run(arguments, tmp_path / "out", "--d", "20") == 0
     assert computed == [10.0, 20.0, 20.0, 20.0] * (2 if periods else 1)
-    assert (tmp_path / "out" / f"{name}.old").read_bytes() == first
+    assert (tmp_path / "out" / f"{name}.1.old").read_bytes() == first
+    assert not (tmp_path / "out" / f"{name}.old").exists()
     assert not (tmp_path / "out" / f"{name}.part").exists()
     assert gap_run(arguments, tmp_path / "fresh", "--d", "20") == 0
     assert (tmp_path / "out" / name).read_bytes() == (tmp_path / "fresh" / name).read_bytes()
+
+
+def test_each_rerun_keeps_the_file_it_replaces_under_the_highest_number_plus_one(database,
+                                                                                tmp_path,
+                                                                                monkeypatch):
+    """The first run keeps nothing; each rerun keeps the file it replaces as <name>.<n>.old,
+    n one more than the highest there (as numbers: 10 after 3), never as <name>.old, and
+    leaves the others as they were."""
+    engine, arguments = database
+    grid_of(monkeypatch, [10])
+    arguments = [*arguments, "--from", DAY.isoformat(), "--to", NEXT_DAY.isoformat()]
+    path = tmp_path / sweep.csv_filename("MeteoCat", DAY, NEXT_DAY, algorithm=TIME_DISTANCE,
+                                         gap=True)
+    assert gap_run(arguments, tmp_path) == 0
+    assert not list(tmp_path.glob("*.old"))
+    first = path.read_bytes()
+    assert gap_run(arguments, tmp_path, "--d", "20") == 0
+    second = path.read_bytes()
+    assert gap_run(arguments, tmp_path, "--d", "20") == 0
+    assert (tmp_path / f"{path.name}.1.old").read_bytes() == first
+    assert (tmp_path / f"{path.name}.2.old").read_bytes() == second
+    (tmp_path / f"{path.name}.1.old").unlink()
+    assert gap_run(arguments, tmp_path, "--d", "20") == 0
+    assert (tmp_path / f"{path.name}.3.old").read_bytes() == second
+    (tmp_path / f"{path.name}.10.old").write_text("kept", encoding="utf-8")
+    assert gap_run(arguments, tmp_path, "--d", "20") == 0
+    assert (tmp_path / f"{path.name}.10.old").read_text(encoding="utf-8") == "kept"
+    assert sorted(old.name for old in tmp_path.glob("*.old")) == sorted(
+        f"{path.name}.{number}.old" for number in (2, 3, 10, 11))
 
 
 def test_a_pair_out_of_the_grid_is_kept_after_the_grid_s_pairs(database, tmp_path, monkeypatch):
@@ -1529,7 +1559,7 @@ def test_a_failed_run_leaves_the_gap_file_as_it_was(database, tmp_path, monkeypa
     assert gap_run(arguments, tmp_path, "--d", "20") == 1
     assert (tmp_path / name).read_bytes() == first
     assert (tmp_path / f"{name}.part").exists()
-    assert not (tmp_path / f"{name}.old").exists()
+    assert not list(tmp_path.glob("*.old"))
 
 
 def test_a_gap_file_of_other_shuffles_stops_the_run_before_it_starts(database, tmp_path,

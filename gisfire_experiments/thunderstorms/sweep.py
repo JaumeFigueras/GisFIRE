@@ -256,9 +256,12 @@ is copied, and only what it lacks is run. This is how values added to the grid
   the periods file's episodes, as they were.
 * It is read one episode at a time (:func:`gap_file_blocks` says where each
   one's lines are), so it is never held whole in memory.
-* At the end it becomes ``<name>.old``, the copy of what there was, and the new
-  file takes its name. With the same grid and some combinations more, the new
-  file is the one a run of them all from scratch would write.
+* At the end it becomes ``<name>.<n>.old``, the copy of what there was, and the
+  new file takes its name. ``n`` is one more than the highest of the
+  ``<name>.<n>.old`` already there (1 for the first), so each rerun keeps the
+  file it replaces and none is overwritten. With the same grid and some
+  combinations more, the new file is the one a run of them all from scratch
+  would write.
 
 The gap itself is not computed here, but by
 :mod:`gisfire_experiments.thunderstorms.gap_statistic`.
@@ -304,6 +307,7 @@ import logging
 import math
 import os
 import platform
+import re
 import statistics
 import sys
 
@@ -1356,7 +1360,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.gap:
                 # Written to <name>.part, episode by episode (a grid's shuffled rows are too
                 # many to keep), from what the gap file already there holds and what is new;
-                # it takes the file's place at the end, the file becoming <name>.old.
+                # it takes the file's place at the end, the file becoming <name>.<n>.old.
                 gap_path = args.output_dir / (
                     periods_csv_filename(args.provider, args.periods, algorithm=args.algorithm,
                                          defaults=args.defaults, gap=True) if periods else
@@ -1423,7 +1427,11 @@ def main(argv: list[str] | None = None) -> int:
                     gap_written = len(rows)
             if args.gap:
                 if gap_path.exists():
-                    os.replace(gap_path, gap_path.with_name(f"{gap_path.name}.old"))
+                    # <name>.<n>.old, n one more than the highest there: none is overwritten.
+                    pattern = re.compile(rf"{re.escape(gap_path.name)}\.(\d+)\.old")
+                    number = max((int(match[1]) for entry in gap_path.parent.iterdir()
+                                  if (match := pattern.fullmatch(entry.name))), default=0) + 1
+                    os.replace(gap_path, gap_path.with_name(f"{gap_path.name}.{number}.old"))
                 os.replace(part, gap_path)
         except (RuntimeError, ValueError) as error:
             logger.error("%s", error)
