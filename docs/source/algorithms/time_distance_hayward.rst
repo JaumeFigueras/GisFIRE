@@ -114,8 +114,9 @@ Differences from the article
   distances.
 - The article's area is a kernel-density contour holding 99 % of the flashes; here it is
   the concave hull's, as for the other algorithms.
-- The article's other variables (distance travelled, bearing and speed, from the first
-  and last 10 % of flashes) are not computed.
+- The article's speed (from the first and last 10 % of flashes) is computed for every
+  algorithm's storms, by the sweep (:doc:`storm_speed`); its distance travelled and its
+  bearing are not.
 - The article's code (in R) is not published, so the three steps are taken as its text
   and its Fig. 1 describe them.
 

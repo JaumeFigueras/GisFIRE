@@ -25,10 +25,16 @@ Specific to Cellsearch (:func:`write_cellsearch_flashes`):
 ``thunderstorm_cellsearch_flash``, one row per flash with the cell's running
 centre after it.
 
+The storms' speeds (:func:`write_speeds`): ``thunderstorm_speed``, one row per
+storm, written by the sweep (:mod:`gisfire_experiments.thunderstorms.sweep`)
+after the run, from its storms in memory.
+
 Every statement runs in the caller's transaction; nothing here commits.
 """
 
 from __future__ import annotations
+
+import datetime
 
 from dataclasses import dataclass
 from typing import Any
@@ -40,7 +46,12 @@ from sqlalchemy import insert
 from sqlalchemy import select
 from sqlalchemy import text
 
+from gisfire_algorithms.thunderstorm import StormSpeeds
 from src.data_model.thunderstorm import ThunderstormExperiment
+from src.data_model.thunderstorm import ThunderstormSpeed
+
+#: km/h in one m/s: the speeds come in m/s and are stored in km/h.
+KM_H_PER_M_S = 3.6
 
 
 @dataclass(frozen=True, eq=False)
@@ -285,3 +296,85 @@ def write_cellsearch_flashes(connection: Connection, experiment_id: int,
                _floats(flashes.centre_x), _floats(flashes.centre_y)))
     connection.execute(text(INSERT_CELLSEARCH_FLASHES_SQL),
                        {"experiment_id": experiment_id, "srid": int(srid)})
+
+
+# --------------------------------------------------------------------------
+# Speeds
+# --------------------------------------------------------------------------
+
+#: The constants an experiment's stored speeds were computed with, if any.
+STORED_SPEED_CONSTANTS_SQL = """
+SELECT DISTINCT s.window_length, s.min_flashes
+FROM thunderstorm_speed AS s
+JOIN thunderstorm AS t ON t.id = s.thunderstorm_id
+WHERE t.experiment_id = :experiment_id
+"""
+
+
+def _km_h(value: float | None) -> float | None:
+    return None if value is None else value * KM_H_PER_M_S
+
+
+def write_speeds(connection: Connection, experiment_id: int,
+                 speeds: list[tuple[int, StormSpeeds]], window_length: datetime.timedelta,
+                 min_flashes: int) -> int | None:
+    """Store the speeds of an experiment's thunderstorms, one row each, in km/h.
+
+    Parameters
+    ----------
+    experiment_id : int
+        The experiment, complete.
+    speeds : list of (int, StormSpeeds)
+        For every storm it stored, one of its strokes (to find it, through
+        ``thunderstorm_lightning``) and its speeds, in m/s.
+    window_length, min_flashes : datetime.timedelta, int
+        The constants they were computed with, stored with them.
+
+    Returns
+    -------
+    int or None
+        How many rows were stored; ``None`` when the experiment's speeds were
+        stored already, with these constants (nothing is written then).
+
+    Raises
+    ------
+    RuntimeError
+        If its stored speeds were computed with other constants, or if the
+        storms given are not exactly the experiment's stored storms.
+    """
+    stored = [tuple(row) for row in connection.execute(text(STORED_SPEED_CONSTANTS_SQL),
+                                                       {"experiment_id": experiment_id})]
+    if stored == [(window_length, min_flashes)]:
+        return None
+    if stored:
+        raise RuntimeError(
+            f"Experiment {experiment_id}: its stored speeds were computed with other constants "
+            f"({'; '.join(f'window {window}, {flashes} flashes' for window, flashes in stored)}),"
+            f" not window {window_length}, {min_flashes} flashes: back them up and delete them")
+    lightning_ids = [lightning_id for lightning_id, _ in speeds]
+    found = dict(connection.execute(text(
+        "SELECT lightning_id, thunderstorm_id FROM thunderstorm_lightning "
+        "WHERE experiment_id = :experiment_id AND lightning_id = ANY(:ids)"),
+        {"experiment_id": experiment_id, "ids": lightning_ids}).all())
+    count = connection.execute(text(
+        "SELECT count(*) FROM thunderstorm WHERE experiment_id = :experiment_id"),
+        {"experiment_id": experiment_id}).scalar_one()
+    if len(found) != len(speeds) or len(set(found.values())) != len(speeds) or count != len(speeds):
+        raise RuntimeError(
+            f"Experiment {experiment_id}: its {count} stored thunderstorm(s) and the "
+            f"{len(speeds)} of the run in memory do not match")
+    if speeds:
+        connection.execute(insert(ThunderstormSpeed), [{
+            "thunderstorm_id": found[lightning_id],
+            "window_length": window_length,
+            "min_flashes": min_flashes,
+            "least_squares_km_h": _km_h(storm.least_squares_m_s),
+            "hayward_km_h": _km_h(storm.hayward_m_s),
+            "lag_space_km_h": _km_h(storm.lag_space_m_s),
+            "local_speeds": storm.local_count,
+            "local_min_km_h": _km_h(storm.local_min_m_s),
+            "local_mean_km_h": _km_h(storm.local_mean_m_s),
+            "local_median_km_h": _km_h(storm.local_median_m_s),
+            "local_max_km_h": _km_h(storm.local_max_m_s),
+        } for lightning_id, storm in speeds])
+    return len(speeds)

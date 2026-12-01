@@ -32,6 +32,7 @@ from src.data_model.thunderstorm import Thunderstorm
 from src.data_model.thunderstorm import ThunderstormEvolution
 from src.data_model.thunderstorm import ThunderstormExperiment
 from src.data_model.thunderstorm import ThunderstormLightning
+from src.data_model.thunderstorm import ThunderstormSpeed
 from src.data_model.thunderstorm import ThunderstormTracking
 from src.data_model.thunderstorm import WindowAnchor
 
@@ -46,7 +47,7 @@ HULL = "SRID=4326;POLYGON((1.6 41.3, 1.9 41.3, 1.9 41.5, 1.6 41.5, 1.6 41.3))"
 CENTRE = "SRID=4326;POINT(1.75 41.4)"
 
 ALL_TABLES = (ThunderstormExperiment, Thunderstorm, ThunderstormLightning,
-              ThunderstormTracking, ThunderstormEvolution)
+              ThunderstormTracking, ThunderstormEvolution, ThunderstormSpeed)
 
 
 # --------------------------------------------------------------------------
@@ -122,6 +123,24 @@ def a_window(tracking, storm, **overrides) -> ThunderstormEvolution:
     return ThunderstormEvolution(**values)
 
 
+def a_speed(storm, **overrides) -> ThunderstormSpeed:
+    values = {
+        "thunderstorm_id": storm.id,
+        "window_length": datetime.timedelta(minutes=30),
+        "min_flashes": 10,
+        "least_squares_km_h": 38.0,
+        "hayward_km_h": 41.0,
+        "lag_space_km_h": 45.0,
+        "local_speeds": 12,
+        "local_min_km_h": 25.0,
+        "local_mean_km_h": 39.0,
+        "local_median_km_h": 38.0,
+        "local_max_km_h": 55.0,
+    }
+    values.update(overrides)
+    return ThunderstormSpeed(**values)
+
+
 def a_stroke(provider, minute: int = 0) -> Lightning:
     return Lightning(data_provider_id=provider.id,
                      date_time=STORM_START + datetime.timedelta(minutes=minute),
@@ -166,7 +185,7 @@ def strokes(db_session, provider):
 
 @pytest.fixture
 def everything(db_session, provider, strokes):
-    """An experiment with a storm, its strokes, a tracking and two windows."""
+    """An experiment with a storm, its strokes, a tracking, two windows and its speeds."""
     experiment = an_experiment(provider)
     storm = a_storm(experiment)
     storm.lightning_links = [ThunderstormLightning(lightning=stroke) for stroke in strokes]
@@ -176,6 +195,8 @@ def everything(db_session, provider, strokes):
                         a_window(tracking, storm, sequence=2,
                                  window_start=STORM_START + datetime.timedelta(minutes=2),
                                  window_end=STORM_START + datetime.timedelta(minutes=12))])
+    db_session.commit()
+    db_session.add(a_speed(storm))
     db_session.commit()
     return experiment
 
@@ -756,6 +777,96 @@ def test_a_window_cannot_pair_a_thunderstorm_and_a_tracking_of_different_experim
 
 
 # --------------------------------------------------------------------------
+# Speeds
+# --------------------------------------------------------------------------
+
+SPEEDS = ["least_squares_km_h", "hayward_km_h", "lag_space_km_h", "local_min_km_h",
+          "local_mean_km_h", "local_median_km_h", "local_max_km_h"]
+LOCAL = ["local_min_km_h", "local_mean_km_h", "local_median_km_h", "local_max_km_h"]
+
+
+def test_a_storms_speeds_persist_and_read_back(db_session, storm):
+    db_session.add(a_speed(storm))
+    db_session.commit()
+    db_session.expire_all()
+    stored = db_session.scalar(select(ThunderstormSpeed))
+    assert stored.thunderstorm_id == storm.id
+    assert stored.window_length == datetime.timedelta(minutes=30)
+    assert stored.min_flashes == 10
+    assert [getattr(stored, column) for column in SPEEDS] == [38.0, 41.0, 45.0, 25.0, 39.0,
+                                                               38.0, 55.0]
+    assert stored.local_speeds == 12
+    assert stored.created_at.tzinfo is not None
+
+
+def test_a_storm_has_one_row_of_speeds(db_session, storm):
+    db_session.add(a_speed(storm))
+    db_session.commit()
+    db_session.add(a_speed(storm))
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+
+
+def test_speeds_need_a_thunderstorm(db_session, storm):
+    db_session.add(a_speed(storm, thunderstorm_id=storm.id + 1000))
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+
+
+def test_a_storm_without_speeds_or_local_speeds(db_session, storm):
+    """Fewer than ten flashes: no speed at all and no local speed."""
+    db_session.add(a_speed(storm, local_speeds=0, **{column: None for column in SPEEDS}))
+    db_session.commit()
+    assert count(db_session, ThunderstormSpeed) == 1
+
+
+@pytest.mark.parametrize("column", SPEEDS)
+def test_a_speed_cannot_be_negative(db_session, storm, column):
+    # The four local statistics all negative, so that the minimum stays at most the
+    # maximum and only this check fails.
+    values = {other: -1.0 for other in LOCAL} if column in LOCAL else {column: -1.0}
+    db_session.add(a_speed(storm, **values))
+    with pytest.raises(IntegrityError, match="ck_thunderstorm_speed_non_negative"):
+        db_session.commit()
+
+
+@pytest.mark.parametrize("column", LOCAL)
+def test_local_statistics_are_set_exactly_when_there_are_local_speeds(db_session, storm, column):
+    db_session.add(a_speed(storm, **{column: None}))
+    with pytest.raises(IntegrityError, match="ck_thunderstorm_speed_local"):
+        db_session.commit()
+    db_session.rollback()
+    values = {other: None for other in LOCAL if other != column}
+    db_session.add(a_speed(storm, local_speeds=0, **values))
+    with pytest.raises(IntegrityError, match="ck_thunderstorm_speed_local"):
+        db_session.commit()
+
+
+def test_the_local_minimum_is_not_above_the_maximum(db_session, storm):
+    db_session.add(a_speed(storm, local_min_km_h=60.0))
+    with pytest.raises(IntegrityError, match="ck_thunderstorm_speed_local_range"):
+        db_session.commit()
+
+
+@pytest.mark.parametrize(("column", "value", "constraint"), [
+    ("local_speeds", -1, "ck_thunderstorm_speed_local_speeds"),
+    ("min_flashes", 0, "ck_thunderstorm_speed_min_flashes"),
+    ("window_length", datetime.timedelta(0), "ck_thunderstorm_speed_window_length"),
+])
+def test_the_counts_and_the_window_are_positive(db_session, storm, column, value, constraint):
+    db_session.add(a_speed(storm, **{column: value}))
+    with pytest.raises(IntegrityError, match=constraint):
+        db_session.commit()
+
+
+@pytest.mark.parametrize("missing", ["window_length", "min_flashes", "local_speeds"])
+def test_speeds_require(db_session, storm, missing):
+    db_session.add(a_speed(storm, **{missing: None}))
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+
+
+# --------------------------------------------------------------------------
 # Cascades
 # --------------------------------------------------------------------------
 
@@ -774,18 +885,24 @@ def test_deleting_a_thunderstorm_deletes_its_windows(db_session, everything):
     assert count(db_session, ThunderstormTracking) == 1
 
 
+def test_deleting_a_thunderstorm_deletes_its_speeds(db_session, everything):
+    db_session.execute(delete(Thunderstorm))
+    db_session.commit()
+    assert count(db_session, ThunderstormSpeed) == 0
+
+
 def test_deleting_an_experiment_in_sql_deletes_everything_it_produced(db_session, everything):
     """The importer's ``--drop-thunderstorms`` relies on this cascade."""
     db_session.execute(delete(ThunderstormExperiment))
     db_session.commit()
-    assert [count(db_session, model) for model in ALL_TABLES] == [0, 0, 0, 0, 0]
+    assert [count(db_session, model) for model in ALL_TABLES] == [0, 0, 0, 0, 0, 0]
     assert count(db_session, Lightning) == 3
 
 
 def test_deleting_an_experiment_through_the_orm_deletes_everything(db_session, everything):
     db_session.delete(everything)
     db_session.commit()
-    assert [count(db_session, model) for model in ALL_TABLES] == [0, 0, 0, 0, 0]
+    assert [count(db_session, model) for model in ALL_TABLES] == [0, 0, 0, 0, 0, 0]
     assert count(db_session, Lightning) == 3
 
 
@@ -817,3 +934,4 @@ def test_reprs_before_persist():
         f"window_step={minutes!r})")
     assert repr(ThunderstormEvolution(sequence=1)) == (
         "ThunderstormEvolution(id=None, tracking_id=None, thunderstorm_id=None, sequence=1)")
+    assert repr(ThunderstormSpeed(thunderstorm_id=4)) == "ThunderstormSpeed(thunderstorm_id=4)"

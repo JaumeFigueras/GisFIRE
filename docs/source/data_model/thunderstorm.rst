@@ -11,7 +11,7 @@ thunderstorm belongs to the *run* that produced it, and the run records exactly 
    data_provider 1──n thunderstorm_experiment 1──n thunderstorm 1──n thunderstorm_evolution
                               │ 1                    │ 1                 n │
                               └──n thunderstorm_tracking 1──────────────────┘
-   lightning 1──n thunderstorm_lightning n──1 thunderstorm
+   lightning 1──n thunderstorm_lightning n──1 thunderstorm 1──0..1 thunderstorm_speed
                           1 │                      │ 1
                        0..1 │                      │ n
                           thunderstorm_cellsearch_flash     (Cellsearch only)
@@ -76,6 +76,24 @@ cells with at least *N*\ :sub:`min` flashes are stored, so only their flashes ha
 Because of the merged flashes, a storm's ``date_time_end − date_time_start`` (all its
 strokes) may exceed the article's **lifetime** (last − first flash) by the span of one
 flash. The views give both.
+
+Speeds
+------
+
+:class:`~src.data_model.thunderstorm.ThunderstormSpeed` (``thunderstorm_speed``) holds
+one row per thunderstorm, written by the sweep (:doc:`../experiments/sweep`) once the
+experiment is complete: the storm's speeds from all its flashes (see
+:doc:`../algorithms/storm_speed`), in km/h. Three of the whole storm
+(``least_squares_km_h``, ``hayward_km_h``, ``lag_space_km_h``) and its speedometer's
+``local_speeds`` (how many readings) with their ``local_min_km_h``, ``local_mean_km_h``,
+``local_median_km_h`` and ``local_max_km_h``. Each row records the constants it was
+computed with, ``window_length`` (30 min) and ``min_flashes`` (10): the sweep stops
+rather than mix rows of other constants with its own.
+
+A storm with no row has not been computed; a ``NULL`` speed could not be (fewer than 10
+flashes, all at one instant, or, for the local ones, a storm shorter than the window).
+The speeds are not in the views: in QGIS, join the table to a thunderstorm layer, its
+``thunderstorm_id`` to the layer's ``id``.
 
 Windows
 -------
@@ -149,7 +167,11 @@ The database enforces what a builder could get wrong:
 - ``status`` is ``running``, ``complete`` or ``failed``, and ``completed_at`` is set
   exactly when it is ``complete``; the views show complete runs only;
 - deleting an experiment deletes **everything it produced**, the algorithm's own rows
-  included; deleting a tracking deletes its windows;
+  and the speeds included; deleting a tracking deletes its windows, and deleting a
+  thunderstorm its speeds;
+- a storm has at most one row of speeds; they are not negative, the speedometer's
+  statistics are set exactly when it has readings, and its minimum is not above its
+  maximum;
 - a stroke in a thunderstorm **cannot be deleted** (``ON DELETE RESTRICT``). A lightning
   import refuses to replace a period (a year for MeteoCat and the Alaska network, a month
   for FMI) an experiment depends on unless told to drop those experiments first — see

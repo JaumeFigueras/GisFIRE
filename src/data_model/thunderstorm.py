@@ -9,15 +9,15 @@ same one with other settings, give other thunderstorms. So every thunderstorm
 belongs to the run that produced it, and the run records exactly how it was
 produced.
 
-Five tables (and one per algorithm that needs it)
--------------------------------------------------
+Six tables (and one per algorithm that needs it)
+------------------------------------------------
 
 ::
 
     data_provider 1──n thunderstorm_experiment 1──n thunderstorm 1──n thunderstorm_evolution
                                │ 1                    │ 1                 n │
                                └──n thunderstorm_tracking 1──────────────────┘
-    lightning 1──n thunderstorm_lightning n──1 thunderstorm
+    lightning 1──n thunderstorm_lightning n──1 thunderstorm 1──0..1 thunderstorm_speed
 
 :class:`ThunderstormExperiment`
     One run of a clustering algorithm: the provider, the strokes selected (a
@@ -37,6 +37,10 @@ Five tables (and one per algorithm that needs it)
 :class:`ThunderstormEvolution`
     One window of one thunderstorm in one tracking: its bounds, its number of
     strokes, its gravity centre and its concave hull.
+:class:`ThunderstormSpeed`
+    The speeds of one thunderstorm, from its flashes
+    (:mod:`gisfire_algorithms.thunderstorm.storm_speed`), stored by the sweep
+    (:mod:`gisfire_experiments.thunderstorms.sweep`).
 
 The model assumes no algorithm. :attr:`ThunderstormExperiment.algorithm` is
 free text and :attr:`ThunderstormExperiment.parameters` is JSONB, so a
@@ -83,7 +87,7 @@ Integrity the database enforces
   the builder must store complete settings, defaults included, for the same
   reason.
 * Deleting an experiment deletes everything it produced; deleting a tracking
-  deletes its windows.
+  deletes its windows; deleting a thunderstorm deletes its speeds.
 * A stroke that is in a thunderstorm cannot be deleted (``ON DELETE
   RESTRICT``). Re-importing a provider's year must first drop the experiments
   covering it.
@@ -642,3 +646,76 @@ class ThunderstormEvolution(Base):
     def __repr__(self) -> str:
         return (f"ThunderstormEvolution(id={self.id!r}, tracking_id={self.tracking_id!r}, "
                 f"thunderstorm_id={self.thunderstorm_id!r}, sequence={self.sequence!r})")
+
+
+class ThunderstormSpeed(Base):
+    """The speeds of one thunderstorm, from its flashes.
+
+    Computed by :func:`gisfire_algorithms.thunderstorm.storm_speed.storm_speeds`
+    from all the storm's flashes (the stroke that represents each), in the
+    experiment's projected CRS, and stored by the sweep
+    (:mod:`gisfire_experiments.thunderstorms.sweep`) in km/h. A storm with no row
+    has not been computed; a ``NULL`` speed could not be computed.
+
+    Attributes
+    ----------
+    thunderstorm_id : int
+        The thunderstorm, primary key; deleting it deletes the row.
+    window_length : datetime.timedelta
+        The length of the speedometer's window, centred on each flash
+        (``WINDOW_S``).
+    min_flashes : int
+        The fewest flashes for any speed, and in a window for a local speed
+        (``MIN_FLASHES``).
+    least_squares_km_h, hayward_km_h, lag_space_km_h : float or None
+        The storm's speed by least squares (position on time), by Hayward et al.
+        (2023) and by Zandovskis et al.'s lag space; ``None`` with fewer than
+        ``min_flashes`` flashes or all at one instant.
+    local_speeds : int
+        How many local speeds (speedometer readings) the storm has.
+    local_min_km_h, local_mean_km_h, local_median_km_h, local_max_km_h : float or None
+        Their minimum, mean, median and maximum; ``None`` exactly when there are
+        none.
+    created_at : datetime.datetime
+        Timezone-aware timestamp, set by the database.
+    """
+
+    __tablename__ = "thunderstorm_speed"
+
+    __table_args__ = (
+        CheckConstraint("window_length > INTERVAL '0'", name="ck_thunderstorm_speed_window_length"),
+        CheckConstraint("min_flashes >= 1", name="ck_thunderstorm_speed_min_flashes"),
+        CheckConstraint("local_speeds >= 0", name="ck_thunderstorm_speed_local_speeds"),
+        CheckConstraint(
+            "least_squares_km_h >= 0 AND hayward_km_h >= 0 AND lag_space_km_h >= 0 "
+            "AND local_min_km_h >= 0 AND local_mean_km_h >= 0 AND local_median_km_h >= 0 "
+            "AND local_max_km_h >= 0",
+            name="ck_thunderstorm_speed_non_negative"),
+        CheckConstraint(
+            "(local_speeds = 0) = (local_min_km_h IS NULL) "
+            "AND (local_speeds = 0) = (local_mean_km_h IS NULL) "
+            "AND (local_speeds = 0) = (local_median_km_h IS NULL) "
+            "AND (local_speeds = 0) = (local_max_km_h IS NULL)",
+            name="ck_thunderstorm_speed_local"),
+        CheckConstraint("local_min_km_h <= local_max_km_h", name="ck_thunderstorm_speed_local_range"),
+    )
+
+    thunderstorm_id: Mapped[int] = mapped_column(
+        ForeignKey(Thunderstorm.id, ondelete="CASCADE"), primary_key=True
+    )
+    window_length: Mapped[datetime.timedelta] = mapped_column(Interval, nullable=False)
+    min_flashes: Mapped[int] = mapped_column(Integer, nullable=False)
+    least_squares_km_h: Mapped[float | None] = mapped_column(Float, nullable=True)
+    hayward_km_h: Mapped[float | None] = mapped_column(Float, nullable=True)
+    lag_space_km_h: Mapped[float | None] = mapped_column(Float, nullable=True)
+    local_speeds: Mapped[int] = mapped_column(Integer, nullable=False)
+    local_min_km_h: Mapped[float | None] = mapped_column(Float, nullable=True)
+    local_mean_km_h: Mapped[float | None] = mapped_column(Float, nullable=True)
+    local_median_km_h: Mapped[float | None] = mapped_column(Float, nullable=True)
+    local_max_km_h: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+    def __repr__(self) -> str:
+        return f"ThunderstormSpeed(thunderstorm_id={self.thunderstorm_id!r})"

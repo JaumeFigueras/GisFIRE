@@ -24,6 +24,7 @@ from::
        cellsearch_tuomi_larjavaara.py  Cellsearch (Tuomi & Larjavaara 2005)
        time_distance_galanaki.py       time-distance clustering (Galanaki et al. 2018)
        time_distance_hayward.py        two-phase time-distance clustering (Hayward et al. 2023)
+       storm_speed.py                  a storm's speed from its flashes
 
 Three rules keep it usable from both sides:
 
@@ -84,7 +85,15 @@ in space and time. Each algorithm has a page of its own:
     system is one. Flash-based.
 
 They are run over the database by :doc:`applications/build_thunderstorms`, which stores
-each run as a thunderstorm experiment. Whatever the algorithm, an analysis follows the
+each run as a thunderstorm experiment. Whatever the algorithm, a storm's speed comes from
+its flashes:
+
+:doc:`algorithms/storm_speed`
+    Three speeds of the whole storm (least squares of position on time, Hayward et al.
+    2023's first and last 10 % of flashes, Zandovskis et al.'s lag space) and a
+    speedometer, a least-squares speed over a 30-min window centred on each flash.
+
+Both are run by the sweep (:doc:`experiments/sweep`). Whatever the algorithm, an analysis follows the
 same two rules, on episodes and on which thunderstorms count:
 
 :doc:`algorithms/thunderstorm_rules`
@@ -107,6 +116,7 @@ A flash-based algorithm needs flashes, and one network publishes strokes only:
    algorithms/cellsearch_tuomi_larjavaara
    algorithms/time_distance_galanaki
    algorithms/time_distance_hayward
+   algorithms/storm_speed
    algorithms/flash_grouping_nldn
    algorithms/thunderstorm_rules
 

@@ -109,7 +109,19 @@ At the end the experiment ids of all the combinations are read back from the
 database, and the complete ones are written to a CSV file in ``--output-dir``,
 named after the algorithm, the provider and the period (see
 :func:`csv_filename`): one row per experiment, with its id, the
-parameters swept (C off is an empty cell) and its statistics.
+parameters swept (C off is an empty cell), its statistics and its speeds.
+
+Each complete experiment's thunderstorms also get their speeds stored, one row
+per storm in ``thunderstorm_speed``
+(:class:`~src.data_model.thunderstorm.ThunderstormSpeed`, in km/h, written by
+:func:`~src.apps.thunderstorms.writers.write_speeds`), from the same run in
+memory as the statistics (see `Speeds`_), each storm found in the database
+through one of its strokes. An experiment whose rows are there, computed with
+the same constants (the window and the fewest flashes), is left as it is; one
+whose rows were computed with other constants stops the sweep (back them up and
+delete them), and so does a storm in memory that is not in the database, or the
+other way round. Each period logs ``Speeds stored: 12 thunderstorm(s) of 3
+experiment(s); 33 experiment(s) had them already``.
 
 Several periods
 ---------------
@@ -166,6 +178,7 @@ flashes, and everything else from its zone flashes only.
   Statistician* 50(4), 361–365.
 * ``duration_median_min``: the median over the thunderstorms of the time from
   their first flash to their last, all of them, in minutes.
+* the speeds (:data:`SPEED_COLUMNS`, see `Speeds`_).
 
 A thunderstorm's flashes are its linked strokes that represent a flash: the
 period's strokes are those the builder reads and groups, so the flashes are the
@@ -183,6 +196,33 @@ stored storms). ``isolated_pct`` does not depend on it.
 A thunderstorm with no area (fewer than three zone flashes, or all on a line)
 counts in ``thunderstorms`` and the duration, not in the density or the
 diameter. A statistic with no thunderstorm to take it over is an empty cell.
+
+Speeds
+------
+
+Each thunderstorm that counts has seven speeds
+(:func:`~gisfire_algorithms.thunderstorm.storm_speed.storm_speeds`, see
+:doc:`/algorithms/storm_speed`): three of the whole storm (least squares,
+Hayward et al.'s and Zandovskis et al.'s lag space) and the minimum, mean,
+median and maximum of its local speeds (a 30-min window centred on each
+flash). They come from **all** its flashes, as its time: with its zone flashes
+only, a storm crossing the zone's edge would show a motion it does not have
+(an exception to rule 2). A storm needs at least 10 flashes for any speed, and
+30 min for local ones.
+
+The files have :data:`SPEED_COLUMNS` after the statistics, in km/h:
+
+* ``storms_with_speed``, ``storms_with_local_speed``: the thunderstorms with
+  speeds, and with local speeds;
+* ``speed_<value>_<summary>_km_h``: for each speed (``least_squares``,
+  ``hayward``, ``lag_space``, ``local_min``, ``local_mean``, ``local_median``,
+  ``local_max``), its minimum, mean, median and maximum over the thunderstorms
+  that have it (``speed_local_max_max_km_h``: the highest of the storms'
+  highest local speeds). An empty cell when none has it.
+
+They are a list of their own: Sobol's indices
+(:mod:`gisfire_experiments.thunderstorms.sobol_indices`) and the gap statistic
+(:mod:`gisfire_experiments.thunderstorms.gap_statistic`) do not use them.
 
 Shuffled runs
 -------------
@@ -217,9 +257,10 @@ every combination is run on it: they all have the same shuffles. Each is logged
 with the number of combinations run on it, ``Shuffle 2 of 30 (episode 1 of 10):
 1080 combination(s)``.
 
-A shuffled run's statistics are those of `Sensitivity analysis`_, counted in
-memory as the real runs' are (:func:`memory_storms`), on the period's strokes
-and zone already read and tested.
+A shuffled run's statistics are those of `Sensitivity analysis`_, its speeds
+included, counted in memory as the real runs' are (:func:`memory_storms`), on
+the period's strokes and zone already read and tested. Nothing of a shuffled run
+is stored, its speeds neither.
 
 The rows go to a second CSV file, named as the sensitivity's with ``_gap`` after
 the provider (see :func:`periods_csv_filename` and :func:`csv_filename`). It is
@@ -245,7 +286,10 @@ is copied, and only what it lacks is run. This is how values added to the grid
 * Before any run it is checked (:func:`gap_file_blocks`): its columns must be
   this run's, and each of its pairs must have ``--shuffles`` shuffled rows, the
   first from ``--seed``. Otherwise the sweep stops: give the same values, or
-  delete the file to start again.
+  delete the file to start again. A file written before the speed columns is
+  refused too (Jaume, 2026-12-01): back it up and delete it, and the next run
+  makes it whole, its shuffles run again (a shuffled storm's speeds need its
+  run).
 * For each period, a combination with shuffled rows in it is copied, and the
   others are run on the same shuffles. An old row is copied only from the seed
   of its shuffle in this run; another seed means that the period's flashes
@@ -327,11 +371,15 @@ import src.settings  # noqa: F401  (imported for the side effect of loading .env
 
 from gisfire_algorithms.thunderstorm import CellsearchParameters
 from gisfire_algorithms.thunderstorm import Flashes
+from gisfire_algorithms.thunderstorm import StormSpeeds
 from gisfire_algorithms.thunderstorm import Strokes
 from gisfire_algorithms.thunderstorm import TwoPhaseParameters
 from gisfire_algorithms.thunderstorm import cellsearch
 from gisfire_algorithms.thunderstorm import discard_by_error
+from gisfire_algorithms.thunderstorm import storm_speeds
 from gisfire_algorithms.thunderstorm import strokes_to_flashes
+from gisfire_algorithms.thunderstorm.storm_speed import MIN_FLASHES
+from gisfire_algorithms.thunderstorm.storm_speed import WINDOW_S
 from gisfire_algorithms.thunderstorm import time_distance
 from gisfire_algorithms.thunderstorm import two_phase_time_distance
 from src.apps.imports import common
@@ -715,11 +763,19 @@ class Storm:
         The area of its zone flashes' concave hull; ``None`` when undefined.
     duration_min : float
         From its first flash to its last, all of them, in minutes.
+    lightning_id : int or None
+        One of its strokes (its first flash's representative), to find it in the
+        database; ``None`` for a storm with no zone flash.
+    speeds : StormSpeeds or None
+        Its speeds, from all its flashes (an exception to rule 2, as the time);
+        ``None`` for a storm with no zone flash.
     """
 
     flashes: int
     area_km2: float | None
     duration_min: float
+    lightning_id: int | None = None
+    speeds: StormSpeeds | None = None
 
 
 @dataclass(frozen=True)
@@ -764,7 +820,28 @@ def thunderstorm_statistics(storms: list[Storm], counts: FlashCounts) -> dict[st
         if diameters else None,
         "duration_median_min": statistics.median(
             storm.duration_min for storm in kept) if kept else None,
+        **speed_statistics(kept),
     }
+
+
+def speed_statistics(kept: list[Storm]) -> dict[str, Any]:
+    """The :data:`SPEED_COLUMNS` of the thunderstorms that count: how many have a speed
+    and local speeds, and each speed's minimum, mean, median and maximum over the
+    storms that have it, in km/h."""
+    values = {value: [getattr(storm.speeds, f"{value}_m_s") * writers.KM_H_PER_M_S
+                      for storm in kept if storm.speeds is not None
+                      and getattr(storm.speeds, f"{value}_m_s") is not None]
+              for value in SPEED_VALUES}
+    result: dict[str, Any] = {"storms_with_speed": len(values["least_squares"]),
+                              "storms_with_local_speed": len(values["local_min"])}
+    for value, speeds in values.items():
+        result.update({
+            f"speed_{value}_min_km_h": min(speeds) if speeds else None,
+            f"speed_{value}_mean_km_h": statistics.fmean(speeds) if speeds else None,
+            f"speed_{value}_median_km_h": statistics.median(speeds) if speeds else None,
+            f"speed_{value}_max_km_h": max(speeds) if speeds else None,
+        })
+    return result
 
 
 # --------------------------------------------------------------------------
@@ -940,7 +1017,9 @@ def memory_storms(strokes: Strokes, zone_ids: np.ndarray,
     (shapely, with the builder's hull settings, points in id order as ``ST_Collect``
     takes them) and its duration from all its flashes. A storm with no zone flash is
     returned with none, and :func:`thunderstorm_statistics` leaves it out, as the
-    builder's zone filter leaves it unstored.
+    builder's zone filter leaves it unstored. A storm with a zone flash also gets its
+    speeds (:func:`~gisfire_algorithms.thunderstorm.storm_speed.storm_speeds`), from
+    all its flashes in time order (then by representative id), and one of its strokes.
     """
     piece = ALGORITHMS[algorithm_of(parameters)].run(strokes, parameters, 1)
     flashes = strokes_to_flashes(strokes)
@@ -963,10 +1042,14 @@ def memory_storms(strokes: Strokes, zone_ids: np.ndarray,
             shapely.multipoints(np.column_stack((flashes.x[zone_members], flashes.y[zone_members]))),
             ratio=float(DEFAULT_HULL_PARAMETERS["ratio"]),
             allow_holes=bool(DEFAULT_HULL_PARAMETERS["allow_holes"]))
+        kept = len(zone_members) > 0
         storms.append(Storm(
             flashes=len(zone_members),
             area_km2=hull.area / 1e6 if hull.geom_type == "Polygon" and not hull.is_empty else None,
-            duration_min=float(flashes.t[members].max() - flashes.t[members].min()) / 60.0))
+            duration_min=float(flashes.t[members].max() - flashes.t[members].min()) / 60.0,
+            lightning_id=int(flashes.representative_id[members[0]]) if kept else None,
+            speeds=storm_speeds(flashes.t[members], flashes.x[members], flashes.y[members])
+            if kept else None))
     return storms, counts
 
 
@@ -1041,7 +1124,8 @@ def gap_rows(args: argparse.Namespace, grid: list[Any], strokes: Strokes, zone_i
                 values = thunderstorm_statistics(*memory_storms(shuffled, zone_ids, parameters))
                 rows.append(["shuffled", seed, flashes, "",
                              *_parameter_cells(parameters, args.algorithm),
-                             *(_cell(values[column]) for column in STATISTIC_COLUMNS)])
+                             *(_cell(values[column])
+                               for column in (*STATISTIC_COLUMNS, *SPEED_COLUMNS))])
             else:
                 rows.append(copied(pair_of[parameters], seed))
         rows += [copied(pair, seed) for pair in kept if old_seeds[pair]]
@@ -1096,6 +1180,18 @@ STATISTIC_COLUMNS = ["thunderstorms", "flashes_discarded_error", "flashes_cluste
                      "flashes_isolated", "isolated_pct", "density_median_per_100km2",
                      "diameter_median_km", "diameter_p90_km", "duration_median_min"]
 
+#: A storm's speeds summarised in the files, by their names there (``StormSpeeds``'s
+#: without ``_m_s``).
+SPEED_VALUES = ["least_squares", "hayward", "lag_space", "local_min", "local_mean",
+                "local_median", "local_max"]
+
+#: The speeds' columns, after :data:`STATISTIC_COLUMNS` (a list of their own, so that
+#: Sobol's indices and the gap statistic keep to theirs): how many storms have a speed
+#: and local speeds, then each value's minimum, mean, median and maximum over them.
+SPEED_COLUMNS = ["storms_with_speed", "storms_with_local_speed",
+                 *(f"speed_{value}_{summary}_km_h" for value in SPEED_VALUES
+                   for summary in ("min", "mean", "median", "max"))]
+
 #: ``--gap``'s file's columns before the parameters (after the episode's, with
 #: ``--periods``): ``real`` or ``shuffled``, the shuffle's seed (empty on a real
 #: row), the period's zone flashes, and the stored experiment (on a real row only).
@@ -1146,14 +1242,15 @@ def _experiment_rows(experiments: dict[Any, int], results: dict[Any, dict[str, A
                      algorithm: str) -> list[list[Any]]:
     """One row per experiment, in the order given: its id, the parameters swept, its statistics."""
     return [[experiment_id, *_parameter_cells(parameters, algorithm),
-             *(_cell(results[parameters][column]) for column in STATISTIC_COLUMNS)]
+             *(_cell(results[parameters][column])
+               for column in (*STATISTIC_COLUMNS, *SPEED_COLUMNS))]
             for parameters, experiment_id in experiments.items()]
 
 
 def write_csv(path: Path, experiments: dict[Any, int], results: dict[Any, dict[str, Any]],
               algorithm: str = DEFAULT_ALGORITHM) -> None:
     """The sensitivity analysis: one row per experiment, in the order given."""
-    _write(path, ["experiment_id", *GRIDS[algorithm], *STATISTIC_COLUMNS],
+    _write(path, ["experiment_id", *GRIDS[algorithm], *STATISTIC_COLUMNS, *SPEED_COLUMNS],
            _experiment_rows(experiments, results, algorithm))
 
 
@@ -1163,7 +1260,7 @@ def write_periods_csv(path: Path,
     """The sensitivity analysis of ``--periods``: for each episode, in the order given, one
     row per experiment, led by the episode's number and its bounds (as in the file)."""
     _write(path, ["episode", "start", "end", "experiment_id", *GRIDS[algorithm],
-                  *STATISTIC_COLUMNS],
+                  *STATISTIC_COLUMNS, *SPEED_COLUMNS],
            [[period.episode, period.start.isoformat(), period.end.isoformat(), *row]
             for period, experiments, results in periods
             for row in _experiment_rows(experiments, results, algorithm)])
@@ -1181,9 +1278,9 @@ def write_time_csv(path: Path, results: dict[Any, dict[str, Any]],
 
 def gap_file_columns(algorithm: str, periods: bool) -> list[str]:
     """``--gap``'s file's columns: the episode's with ``--periods``, :data:`GAP_COLUMNS`,
-    the parameters swept and the statistics."""
+    the parameters swept, the statistics and the speeds."""
     return [*(["episode", "start", "end"] if periods else []), *GAP_COLUMNS, *GRIDS[algorithm],
-            *STATISTIC_COLUMNS]
+            *STATISTIC_COLUMNS, *SPEED_COLUMNS]
 
 
 def gap_file_blocks(path: Path, columns: list[str], shuffles: int,
@@ -1207,14 +1304,16 @@ def gap_file_blocks(path: Path, columns: list[str], shuffles: int,
         neither ``real`` nor ``shuffled``, or a pair's shuffled rows are not this run's.
     """
     run = columns.index("run")
-    parameters = slice(run + len(GAP_COLUMNS), len(columns) - len(STATISTIC_COLUMNS))
+    parameters = slice(run + len(GAP_COLUMNS),
+                       len(columns) - len(STATISTIC_COLUMNS) - len(SPEED_COLUMNS))
     blocks: dict[str | None, list[int]] = {}
     shuffled: dict[tuple[str | None, tuple[str, ...]], list[Any]] = {}
     with path.open(newline="", encoding="utf-8") as file:
         reader = csv.reader(file)
         if next(reader, None) != columns:
-            raise ValueError(f"{path}: its columns are not those of this run's gap file (another "
-                             f"algorithm's, or not a gap file)")
+            raise ValueError(f"{path}: its columns are not those of this run's gap file (written "
+                             f"before the speed columns, another algorithm's, or not a gap "
+                             f"file): back it up and delete it")
         current: Any = object()
         for row in reader:
             episode = row[0] if run else None
@@ -1309,9 +1408,20 @@ def sensitivity(engine: Engine, data_provider_id: int, args: argparse.Namespace,
                 if parameters not in unfinished}
     logger.info("%d of %d combinations complete; their experiment ids: %s", len(complete),
                 len(grid), sorted(complete.values()))
-    results = {parameters: thunderstorm_statistics(*memory_storms(strokes, zone_ids, parameters))
-               for parameters in complete}
+    results = {}
+    stored = []
+    for parameters, experiment_id in complete.items():
+        storms, counts = memory_storms(strokes, zone_ids, parameters)
+        results[parameters] = thunderstorm_statistics(storms, counts)
+        with engine.begin() as connection:
+            stored.append(writers.write_speeds(
+                connection, experiment_id,
+                [(storm.lightning_id, storm.speeds) for storm in storms if storm.flashes],
+                datetime.timedelta(seconds=WINDOW_S), MIN_FLASHES))
     logger.info("Statistics of %d experiment(s) computed", len(results))
+    new = [count for count in stored if count]  # an experiment without storms stores none
+    logger.info("Speeds stored: %d thunderstorm(s) of %d experiment(s); %d experiment(s) had "
+                "them already", sum(new), len(new), stored.count(None))
     return complete, results, bool(unfinished), strokes, zone_ids
 
 

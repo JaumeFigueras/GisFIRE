@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from gisfire_experiments.thunderstorms import sobol_indices as sobol
+from gisfire_experiments.thunderstorms.sweep import SPEED_COLUMNS
 from gisfire_experiments.thunderstorms.sweep import STATISTIC_COLUMNS
 
 
@@ -179,6 +180,29 @@ def test_the_parameters_are_the_columns_between_the_experiment_and_the_statistic
                "max_waiting_time_min", "inertia", "time_distance_limit_min_km", *STATISTIC_COLUMNS]
     assert sobol.parameter_columns(columns) == ["attraction_radius_km", "max_waiting_time_min",
                                                 "inertia", "time_distance_limit_min_km"]
+
+
+def test_the_speed_columns_are_not_parameters():
+    columns = ["episode", "start", "end", "experiment_id", "max_distance_km",
+               "max_time_difference_min", *STATISTIC_COLUMNS, *SPEED_COLUMNS]
+    assert sobol.parameter_columns(columns) == ["max_distance_km", "max_time_difference_min"]
+
+
+def test_a_file_with_the_speed_columns_gives_the_same_files_as_one_without(tmp_path):
+    """The sweep's speeds are not analysed (Jaume, 2026-12-01): the indices are those of
+    the statistics, byte for byte, whether the file has the speeds or not."""
+    frame = table({"max_distance_km": [5, 10, 15], "max_time_difference_min": [5, 10]},
+                  lambda e, max_distance_km, max_time_difference_min:
+                  max_distance_km + 0.1 * max_time_difference_min * e, episodes=(184, 352))
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "speeds").mkdir()
+    frame.to_csv(tmp_path / "plain" / "sweep.csv", index=False)
+    frame.assign(**{name: float(number) for number, name in enumerate(SPEED_COLUMNS)}).to_csv(
+        tmp_path / "speeds" / "sweep.csv", index=False)
+    for folder in ("plain", "speeds"):
+        assert sobol.main([str(tmp_path / folder / "sweep.csv")]) == 0
+    for name in ("sweep_sobol.csv", "sweep_sobol_summary.csv"):
+        assert (tmp_path / "speeds" / name).read_bytes() == (tmp_path / "plain" / name).read_bytes()
 
 
 # --- the command line ---------------------------------------------------------------

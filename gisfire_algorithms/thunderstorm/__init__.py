@@ -11,6 +11,8 @@
 - :mod:`.cellsearch_tuomi_larjavaara`: Cellsearch (Tuomi & Larjavaara 2005).
 - :mod:`.time_distance_galanaki`: time-distance clustering (Galanaki et al. 2018).
 - :mod:`.time_distance_hayward`: two-phase time-distance clustering (Hayward et al. 2023).
+- :mod:`.storm_speed`: a storm's speed from its flashes (least squares, Hayward et
+  al. 2023, Zandovskis et al.'s lag space, and a centred-window speedometer).
 """
 
 from .cell_statistics import cell_area_km2
@@ -30,6 +32,8 @@ from .flashes import Flashes
 from .flashes import Strokes
 from .flashes import discard_by_error
 from .flashes import strokes_to_flashes
+from .storm_speed import StormSpeeds
+from .storm_speed import storm_speeds
 from .time_distance_galanaki import ALGORITHM as TIME_DISTANCE_ALGORITHM
 from .time_distance_galanaki import TimeDistanceParameters
 from .time_distance_galanaki import TimeDistanceResult
@@ -45,6 +49,7 @@ __all__ = [
     "CellsearchResult",
     "FlashGroupingParameters",
     "Flashes",
+    "StormSpeeds",
     "Strokes",
     "TIME_DISTANCE_ALGORITHM",
     "TIME_DISTANCE_HAYWARD_ALGORITHM",
@@ -60,6 +65,7 @@ __all__ = [
     "lifetime_min",
     "merge_summaries",
     "split_at_gaps",
+    "storm_speeds",
     "strokes_to_flashes",
     "time_distance",
     "two_phase_time_distance",

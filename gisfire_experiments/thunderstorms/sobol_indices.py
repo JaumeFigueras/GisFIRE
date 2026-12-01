@@ -47,7 +47,8 @@ Statistics and episodes
 
 The statistics analysed are those of :data:`STATISTICS`: the sweep's, but for
 ``flashes_clustered`` and ``flashes_discarded_error``, which no parameter swept
-changes within an episode. A statistic's indices are computed for each episode
+changes within an episode. The sweep's speed columns are not analysed: a file
+with them gives the same files as one without. A statistic's indices are computed for each episode
 where it has a value for every combination and varies; the other episodes are
 left out of that statistic, with nothing filled in (a combination with no
 thunderstorm has no density, diameter or duration), and counted.
@@ -85,6 +86,7 @@ from typing import Any
 
 import pandas as pd
 
+from gisfire_experiments.thunderstorms.sweep import SPEED_COLUMNS
 from gisfire_experiments.thunderstorms.sweep import STATISTIC_COLUMNS
 from src.apps.thunderstorms.build_thunderstorms import LOG_FORMAT
 
@@ -102,9 +104,10 @@ SUMMARY_COLUMNS = ["statistic", "index", "parameters", "n", "mean", "median", "q
 
 
 def parameter_columns(columns: list[str]) -> list[str]:
-    """The parameters swept: the columns that are neither leading ones nor statistics."""
-    return [name for name in columns
-            if name not in LEADING_COLUMNS and name not in STATISTIC_COLUMNS]
+    """The parameters swept: the columns that are neither leading ones, nor statistics,
+    nor speeds."""
+    return [name for name in columns if name not in LEADING_COLUMNS
+            and name not in STATISTIC_COLUMNS and name not in SPEED_COLUMNS]
 
 
 def index_keys(parameters: list[str]) -> list[tuple[str, str]]:

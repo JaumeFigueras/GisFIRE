@@ -12,8 +12,9 @@ import pandas as pd
 import pytest
 
 from gisfire_experiments.thunderstorms import gap_statistic as gap
-from gisfire_experiments.thunderstorms.sweep import (GRIDS, SEED, STATISTIC_COLUMNS,
-                                                     gap_file_columns, next_seed)
+from gisfire_experiments.thunderstorms.sweep import (GRIDS, SEED, SPEED_COLUMNS,
+                                                     STATISTIC_COLUMNS, gap_file_columns,
+                                                     next_seed)
 
 CELLSEARCH = list(GRIDS["cellsearch_tuomi_larjavaara"])
 
@@ -265,6 +266,22 @@ def test_the_command_line_writes_the_gaps_and_their_summary(tmp_path):
     summary = list(csv.DictReader((tmp_path / "out" / f"{stem}_gap_summary.csv").open()))
     assert list(summary[0]) == [*CELLSEARCH, *gap.SUMMARY_COLUMNS]
     assert len(summary) == 4
+
+
+def test_a_file_with_the_speed_columns_gives_the_same_files_as_one_without(tmp_path):
+    """The gap statistic keeps to ``isolated_pct`` (Jaume, 2026-12-01): its files are the
+    same, byte for byte, whether the gap file has the sweep's speeds or not."""
+    frame = gap_table({"x": [0, 1], "y": [5, 10]}, lambda e, x, y: 10.0 * e + x,
+                      lambda e, b, x, y: 50.0 + b + y, episodes=(184, 352))
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "speeds").mkdir()
+    frame.to_csv(tmp_path / "plain" / "gap.csv", index=False)
+    frame.assign(**{name: float(number) for number, name in enumerate(SPEED_COLUMNS)}).to_csv(
+        tmp_path / "speeds" / "gap.csv", index=False)
+    for folder in ("plain", "speeds"):
+        assert gap.main([str(tmp_path / folder / "gap.csv")]) == 0
+    for name in ("gap_gap.csv", "gap_gap_summary.csv"):
+        assert (tmp_path / "speeds" / name).read_bytes() == (tmp_path / "plain" / name).read_bytes()
 
 
 def test_the_output_goes_beside_the_input_by_default(tmp_path, caplog):

@@ -84,7 +84,9 @@ The file read
 -------------
 
 The parameters are the file's columns between ``experiment_id`` and the
-statistics, so an algorithm added to the sweep needs nothing here. A level
+statistics, so an algorithm added to the sweep needs nothing here. The sweep's
+speed columns, after the statistics, are not used: a file with them gives the
+same files as one without. A level
 written as an empty cell (Cellsearch's C off) is a level of its own. The file is
 refused unless every combination of every episode has one real row and ``B``
 shuffled ones (the same ``B`` for all), every episode holds the same
@@ -131,7 +133,7 @@ import numpy as np
 import pandas as pd
 
 from gisfire_experiments.thunderstorms.sweep import (GAP_COLUMNS, GENERATOR_MODULUS, SEED,
-                                                     STATISTIC_COLUMNS, next_seed)
+                                                     SPEED_COLUMNS, STATISTIC_COLUMNS, next_seed)
 from src.apps.thunderstorms.build_thunderstorms import LOG_FORMAT
 
 #: The columns of a gap file that are neither parameters nor statistics.
@@ -149,9 +151,9 @@ SUMMARY_COLUMNS = ["n", "mean", "median", "q1", "q3", "iqr", "min", "max", "epis
 
 def parameter_columns(columns: list[str]) -> list[str]:
     """The parameters swept: a gap file's columns between ``experiment_id`` and the
-    statistics."""
-    return [name for name in columns
-            if name not in LEADING_COLUMNS and name not in STATISTIC_COLUMNS]
+    statistics (and the speeds, which are not used)."""
+    return [name for name in columns if name not in LEADING_COLUMNS
+            and name not in STATISTIC_COLUMNS and name not in SPEED_COLUMNS]
 
 
 def describe(levels: pd.Series) -> str:

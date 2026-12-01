@@ -32,6 +32,8 @@ It is one script with two analyses, and one of them is chosen on every run:
 - ``--sensitivity`` stores every combination as a thunderstorm experiment, through
   :doc:`../applications/build_thunderstorms`, and writes the statistics of each one's
   thunderstorms, so the parameters can be chosen by what they make of a network's storms;
+  it also stores each thunderstorm's speeds (:doc:`../algorithms/storm_speed`) and
+  writes their summary;
 - ``--time`` writes nothing to the database: it times the algorithm (``cellsearch()``,
   ``time_distance()`` or ``two_phase_time_distance()``) on every combination, several
   times each, so the cost of each choice can be weighed.
@@ -44,7 +46,7 @@ algorithm's recommended values alone instead of its grid, into files of their ow
 The runs and the statistics follow rule 2 of :doc:`../algorithms/thunderstorm_rules`:
 the runs cluster the whole network and store only the thunderstorms with a flash in the
 network's zone (its nominal region plus 50 km), and each one's statistics come from its
-zone flashes, but for its duration, which comes from all its flashes.
+zone flashes, but for its duration and its speeds, which come from all its flashes.
 
 .. contents::
    :local:

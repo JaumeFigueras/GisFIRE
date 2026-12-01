@@ -89,6 +89,8 @@ Rule 2: thunderstorms
 - For a kept thunderstorm:
 
   - its **time** (start, end, duration) comes from **all** its flashes, the whole storm;
+  - so do its **speeds** (:doc:`storm_speed`; agreed on 2026-12-01): with its zone
+    flashes only, a storm crossing the zone's edge would show a motion it does not have;
   - **everything else** (its flashes, area, density, diameter, …) comes only from its
     **zone flashes**.
 
@@ -127,9 +129,9 @@ What the code already does as the rules say:
   (``--all-storms`` stores them all). The zone and its test are shared with the episodes
   study (``src/apps/thunderstorms/zones.py``).
 - Rule 2's statistics, in the sweep (:doc:`../experiments/sweep`): a thunderstorm's time
-  from all its flashes, everything else (its flashes, area, density, diameter) from its
-  zone flashes, and the clustered, discarded and isolated flashes counted over zone
-  flashes. Its ``--country``, with a rule of its own, was removed.
+  and speeds from all its flashes, everything else (its flashes, area, density, diameter)
+  from its zone flashes, and the clustered, discarded and isolated flashes counted over
+  zone flashes. Its ``--country``, with a rule of its own, was removed.
 
 What is still to do:
 

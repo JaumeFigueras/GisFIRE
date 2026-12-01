@@ -1651,7 +1651,8 @@ def test_the_thunderstorm_checks_are_migrated(alembic_config):
     tables = [model.__table__ for model in (
         thunderstorm.ThunderstormExperiment, thunderstorm.Thunderstorm,
         thunderstorm.ThunderstormLightning, thunderstorm.ThunderstormTracking,
-        thunderstorm.ThunderstormEvolution, thunderstorm_cellsearch.ThunderstormCellsearchFlash)]
+        thunderstorm.ThunderstormEvolution, thunderstorm.ThunderstormSpeed,
+        thunderstorm_cellsearch.ThunderstormCellsearchFlash)]
     expected = {constraint.name for table in tables for constraint in table.constraints
                 if constraint.__class__.__name__ == "CheckConstraint"}
     engine = create_engine(url)
@@ -1663,8 +1664,8 @@ def test_the_thunderstorm_checks_are_migrated(alembic_config):
 
     assert migrated == expected
     # 21 from 3e8b5d1c7f20; 687521539664 adds summary, number_of_flashes, area and
-    # the Cellsearch flash's sequence.
-    assert len(expected) == 25
+    # the Cellsearch flash's sequence; f2f79850dadc the speeds' six.
+    assert len(expected) == 31
 
 
 @pytest.mark.parametrize(("table", "referenced", "action"), [
@@ -1680,6 +1681,7 @@ def test_the_thunderstorm_checks_are_migrated(alembic_config):
                  id="cellsearch-flash-goes-with-storm"),
     pytest.param("thunderstorm_cellsearch_flash", "thunderstorm_lightning", "c",
                  id="cellsearch-flash-goes-with-link"),
+    pytest.param("thunderstorm_speed", "thunderstorm", "c", id="speeds-go-with-storm"),
 ])
 def test_the_thunderstorm_foreign_keys_delete_as_designed(alembic_config, table, referenced,
                                                           action):

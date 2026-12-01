@@ -26,9 +26,11 @@ from sqlalchemy import create_engine
 from sqlalchemy import text
 
 from gisfire_algorithms.thunderstorm import CellsearchParameters
+from gisfire_algorithms.thunderstorm import StormSpeeds
 from gisfire_algorithms.thunderstorm import Strokes
 from gisfire_algorithms.thunderstorm import TimeDistanceParameters
 from gisfire_algorithms.thunderstorm import TwoPhaseParameters
+from gisfire_algorithms.thunderstorm import storm_speeds
 from gisfire_algorithms.thunderstorm import strokes_to_flashes
 from gisfire_experiments.thunderstorms import sweep
 from gisfire_experiments.thunderstorms.sweep import FlashCounts
@@ -128,6 +130,59 @@ def test_a_thunderstorm_without_zone_flashes_does_not_count():
     assert result["flashes_isolated"] == 13
 
 
+# --- the storms' speeds in the files ---------------------------------------------------
+
+def speeds(least_squares, hayward, lag_space, local=()):
+    """A storm's :class:`StormSpeeds`, in m/s; ``local`` its local speeds."""
+    local = list(local)
+    return StormSpeeds(least_squares, hayward, lag_space, len(local),
+                       min(local) if local else None,
+                       sum(local) / len(local) if local else None,
+                       sorted(local)[len(local) // 2] if local else None,
+                       max(local) if local else None)
+
+
+def test_the_speed_columns_are_two_counts_and_four_summaries_of_seven_values():
+    values = ["least_squares", "hayward", "lag_space", "local_min", "local_mean", "local_median",
+              "local_max"]
+    assert sweep.SPEED_COLUMNS == ["storms_with_speed", "storms_with_local_speed"] + [
+        f"speed_{value}_{summary}_km_h" for value in values
+        for summary in ("min", "mean", "median", "max")]
+    assert len(sweep.SPEED_COLUMNS) == 30
+    assert not set(sweep.SPEED_COLUMNS) & set(sweep.STATISTIC_COLUMNS)
+
+
+def test_the_speed_statistics_summarise_the_storms_that_have_each_value():
+    """Three storms in the zone and one out of it; speeds in m/s, the files' in km/h."""
+    storms = [Storm(flashes=10, area_km2=None, duration_min=30.0,
+                    speeds=speeds(10.0, 11.0, 12.0, local=[5.0, 15.0, 25.0])),
+              Storm(flashes=20, area_km2=None, duration_min=20.0,
+                    speeds=speeds(20.0, 21.0, 22.0)),
+              Storm(flashes=3, area_km2=None, duration_min=5.0,
+                    speeds=speeds(None, None, None)),
+              Storm(flashes=0, area_km2=None, duration_min=60.0,
+                    speeds=speeds(90.0, 90.0, 90.0, local=[90.0]))]
+    result = sweep.thunderstorm_statistics(storms, FlashCounts(clustered=40, discarded=0))
+    assert (result["storms_with_speed"], result["storms_with_local_speed"]) == (2, 1)
+    for value, (low, high) in {"least_squares": (10.0, 20.0), "hayward": (11.0, 21.0),
+                               "lag_space": (12.0, 22.0)}.items():
+        assert [result[f"speed_{value}_{summary}_km_h"]
+                for summary in ("min", "mean", "median", "max")] == pytest.approx(
+            [3.6 * low, 3.6 * (low + high) / 2, 3.6 * (low + high) / 2, 3.6 * high])
+    for value, expected in {"local_min": 5.0, "local_mean": 15.0, "local_median": 15.0,
+                            "local_max": 25.0}.items():
+        assert [result[f"speed_{value}_{summary}_km_h"]
+                for summary in ("min", "mean", "median", "max")] == pytest.approx(
+            [3.6 * expected] * 4)
+
+
+def test_a_run_without_speeds_has_empty_speed_statistics():
+    storms = [Storm(flashes=5, area_km2=None, duration_min=10.0)]
+    result = sweep.thunderstorm_statistics(storms, FlashCounts(clustered=5, discarded=0))
+    assert (result["storms_with_speed"], result["storms_with_local_speed"]) == (0, 0)
+    assert all(result[column] is None for column in sweep.SPEED_COLUMNS[2:])
+
+
 def test_the_file_name_holds_the_algorithm_provider_and_period():
     start = datetime.datetime(2022, 8, 19, tzinfo=UTC)
     end = datetime.datetime(2022, 8, 20, 2, tzinfo=datetime.timezone(datetime.timedelta(hours=2)))
@@ -155,12 +210,14 @@ def test_the_file_has_one_row_per_experiment_with_its_parameters_and_statistics(
     sweep.write_csv(path, {off: 7, limited: 8}, results)
     rows = list(csv.reader(path.open()))
     assert rows[0] == ["experiment_id", "attraction_radius_km", "max_waiting_time_min", "inertia",
-                       "time_distance_limit_min_km", *sweep.STATISTIC_COLUMNS]
+                       "time_distance_limit_min_km", *sweep.STATISTIC_COLUMNS,
+                       *sweep.SPEED_COLUMNS]
     diameter = f"{2 * math.sqrt(100 / math.pi):.4f}"
+    no_speed = ["0", "0", *[""] * 28]
     assert rows[1] == ["7", "15", "15", "20", "", "1", "3", "40", "30", "75.0000", "10.0000",
-                       diameter, diameter, "30.0000"]
+                       diameter, diameter, "30.0000", *no_speed]
     assert rows[2] == ["8", "10", "15", "20", "40", "0", "3", "40", "40", "100.0000", "", "", "",
-                       ""]
+                       "", *no_speed]
 
 
 def test_each_run_logs_its_computation_time(monkeypatch, caplog):
@@ -367,7 +424,8 @@ def test_the_two_phase_files_have_its_four_parameters_and_names_of_their_own(tmp
     sweep.write_csv(tmp_path / "sweep.csv", {parameters: 7}, results, algorithm=TWO_PHASE)
     rows = list(csv.reader((tmp_path / "sweep.csv").open()))
     assert rows[0] == ["experiment_id", "cluster_distance_km", "cluster_time_difference_min",
-                       "storm_distance_km", "storm_time_difference_min", *sweep.STATISTIC_COLUMNS]
+                       "storm_distance_km", "storm_time_difference_min", *sweep.STATISTIC_COLUMNS,
+                       *sweep.SPEED_COLUMNS]
     assert rows[1][:5] == ["7", "5", "20", "10", "40"]
     start = datetime.datetime(2018, 7, 1, tzinfo=UTC)
     end = datetime.datetime(2018, 8, 1, tzinfo=UTC)
@@ -402,7 +460,7 @@ def test_the_time_distance_files_have_d_and_t_as_their_parameter_columns(tmp_pat
     sweep.write_csv(tmp_path / "sweep.csv", {parameters: 7}, results, algorithm=TIME_DISTANCE)
     rows = list(csv.reader((tmp_path / "sweep.csv").open()))
     assert rows[0] == ["experiment_id", "max_distance_km", "max_time_difference_min",
-                       *sweep.STATISTIC_COLUMNS]
+                       *sweep.STATISTIC_COLUMNS, *sweep.SPEED_COLUMNS]
     assert rows[1][:5] == ["7", "5", "20", "1", "0"]
     sweep.write_time_csv(tmp_path / "times.csv",
                          {parameters: {**sweep.time_statistics([(0.5, 0.25)]), "host": "h"}},
@@ -517,7 +575,7 @@ def test_the_periods_file_has_a_row_per_episode_and_combination(tmp_path):
                             algorithm=TIME_DISTANCE)
     rows = list(csv.reader(path.open()))
     assert rows[0] == ["episode", "start", "end", "experiment_id", "max_distance_km",
-                       "max_time_difference_min", *sweep.STATISTIC_COLUMNS]
+                       "max_time_difference_min", *sweep.STATISTIC_COLUMNS, *sweep.SPEED_COLUMNS]
     assert [row[:6] for row in rows[1:]] == [
         ["3", "2018-05-16T09:12:19+00:00", "2018-05-18T12:54:54+00:00", "7", "5", "5"],
         ["3", "2018-05-16T09:12:19+00:00", "2018-05-18T12:54:54+00:00", "8", "5", "10"],
@@ -847,6 +905,142 @@ def test_a_storms_statistics_come_from_its_zone_flashes_and_its_time_from_all(da
     assert result["diameter_median_km"] == pytest.approx(2.0 * math.sqrt(area / math.pi), rel=1e-6)
 
 
+# --- the storms' speeds in the database ------------------------------------------------
+
+#: The day of :func:`store_long_storm`, four days after the fixture's storm.
+LONG_STORM_DAY = DAY + datetime.timedelta(days=4)
+
+
+def store_long_storm(engine) -> datetime.datetime:
+    """41 flashes of one stroke, one a minute from 14:00, moving east 500 m a minute
+    (30 km/h) in the region, 1 km either side of their track by turns: long enough for
+    local speeds (a 30-min window holds 31 flashes). Returns their day."""
+    day = LONG_STORM_DAY
+    with engine.begin() as connection:
+        provider_id = connection.execute(text(
+            "SELECT id FROM data_provider WHERE name = 'MeteoCat'")).scalar_one()
+        for k in range(41):
+            connection.execute(text(INSERT_STROKE_SQL), {
+                "provider_id": provider_id, "flash": 401 + k,
+                "at": day + datetime.timedelta(hours=14, minutes=k),
+                "x": 390_000.0 + 500.0 * k, "y": 4_600_000.0 + (1_000.0 if k % 2 else -1_000.0)})
+    return day
+
+
+def defaults_run(arguments: list[str], output_dir: Path, day: datetime.datetime) -> list[str]:
+    return ["--sensitivity", "--defaults", "--algorithm", TIME_DISTANCE, "--provider", "MeteoCat",
+            "--from", day.isoformat(), "--to", (day + datetime.timedelta(days=1)).isoformat(),
+            "--output-dir", str(output_dir), *arguments]
+
+
+SPEED_ROWS_SQL = """
+SELECT s.thunderstorm_id, s.window_length, s.min_flashes, s.least_squares_km_h, s.hayward_km_h,
+       s.lag_space_km_h, s.local_speeds, s.local_min_km_h, s.local_mean_km_h,
+       s.local_median_km_h, s.local_max_km_h, s.created_at
+FROM thunderstorm_speed AS s
+ORDER BY s.thunderstorm_id
+"""
+
+
+def expected_speeds(engine, storm_id: int, day: datetime.datetime) -> StormSpeeds:
+    """A stored storm's speeds computed again from the database: its linked strokes that
+    represent a flash, in the projected CRS, in id order."""
+    with engine.connect() as connection:
+        provider_id = connection.execute(text(
+            "SELECT id FROM data_provider WHERE name = 'MeteoCat'")).scalar_one()
+        linked = set(connection.execute(text(
+            "SELECT lightning_id FROM thunderstorm_lightning WHERE thunderstorm_id = :id"),
+            {"id": storm_id}).scalars())
+    flashes = strokes_to_flashes(sweep.read_strokes(engine, provider_id, "MeteoCat", day,
+                                                    day + datetime.timedelta(days=1)))
+    mine = np.flatnonzero(np.isin(flashes.representative_id, list(linked)))
+    mine = mine[np.argsort(flashes.representative_id[mine])]
+    return storm_speeds(flashes.t[mine], flashes.x[mine], flashes.y[mine])
+
+
+def test_the_sweep_stores_each_storm_s_speeds_once(database, tmp_path, caplog):
+    engine, arguments = database
+    day = store_long_storm(engine)
+    with caplog.at_level(logging.INFO):
+        assert sweep.main(defaults_run(arguments, tmp_path, day)) == 0
+    with engine.connect() as connection:
+        storms = connection.execute(text("SELECT id FROM thunderstorm")).scalars().all()
+        rows = connection.execute(text(SPEED_ROWS_SQL)).all()
+    assert len(storms) == 1 and [row.thunderstorm_id for row in rows] == storms
+    row = rows[0]
+    assert (row.window_length, row.min_flashes) == (datetime.timedelta(minutes=30), 10)
+    expected = expected_speeds(engine, row.thunderstorm_id, day)
+    assert expected.local_count == row.local_speeds == 11
+    for column, value in [("least_squares_km_h", expected.least_squares_m_s),
+                          ("hayward_km_h", expected.hayward_m_s),
+                          ("lag_space_km_h", expected.lag_space_m_s),
+                          ("local_min_km_h", expected.local_min_m_s),
+                          ("local_mean_km_h", expected.local_mean_m_s),
+                          ("local_median_km_h", expected.local_median_m_s),
+                          ("local_max_km_h", expected.local_max_m_s)]:
+        assert getattr(row, column) == pytest.approx(3.6 * value, rel=1e-9), column
+    # The storm moves at 30 km/h: the least-squares speed sees it.
+    assert row.least_squares_km_h == pytest.approx(30.0, rel=0.05)
+    assert "Speeds stored: 1 thunderstorm(s) of 1 experiment(s); 0 experiment(s) had them already" in caplog.text
+    # The file's speed columns over its one storm: every summary is its value.
+    record = next(csv.DictReader((tmp_path / sweep.csv_filename(
+        "MeteoCat", day, day + datetime.timedelta(days=1), algorithm=TIME_DISTANCE,
+        defaults=True)).open()))
+    assert (record["storms_with_speed"], record["storms_with_local_speed"]) == ("1", "1")
+    for summary in ("min", "mean", "median", "max"):
+        assert float(record[f"speed_least_squares_{summary}_km_h"]) == pytest.approx(
+            row.least_squares_km_h, abs=1e-4)
+    # Run again: the experiment is stored, so are its speeds; nothing is written again.
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        assert sweep.main(defaults_run(arguments, tmp_path, day)) == 0
+    with engine.connect() as connection:
+        assert connection.execute(text(SPEED_ROWS_SQL)).all() == rows
+    assert "Speeds stored: 0 thunderstorm(s) of 0 experiment(s); 1 experiment(s) had them already" in caplog.text
+
+
+def test_a_storm_too_small_for_speeds_gets_a_row_without_them(database, tmp_path, monkeypatch):
+    """The fixture's storm, 6 flashes, kept with N_min 3: it has a row, all speeds NULL."""
+    engine, arguments = database
+    monkeypatch.setitem(sweep.FIXED, TIME_DISTANCE, {"min_flashes": 3})
+    assert sweep.main(defaults_run(arguments, tmp_path, DAY)) == 0
+    with engine.connect() as connection:
+        rows = connection.execute(text(SPEED_ROWS_SQL)).all()
+    assert len(rows) == 1
+    assert rows[0].local_speeds == 0
+    assert [rows[0][k] for k in range(3, 11) if k != 6] == [None] * 7
+
+
+def test_speeds_stored_with_other_constants_stop_the_sweep(database, tmp_path, caplog):
+    engine, arguments = database
+    day = store_long_storm(engine)
+    assert sweep.main(defaults_run(arguments, tmp_path, day)) == 0
+    with engine.begin() as connection:
+        connection.execute(text("UPDATE thunderstorm_speed SET min_flashes = 5"))
+    with caplog.at_level(logging.ERROR):
+        assert sweep.main(defaults_run(arguments, tmp_path, day)) == 1
+    assert "other constants" in caplog.text and "back them up and delete them" in caplog.text
+
+
+def test_speeds_of_storms_that_do_not_match_the_stored_ones_stop_the_sweep(database, tmp_path,
+                                                                         caplog):
+    """A stored storm the memory run does not find means they disagree: nothing is stored."""
+    engine, arguments = database
+    day = store_long_storm(engine)
+    assert sweep.main(defaults_run(arguments, tmp_path, day)) == 0
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM thunderstorm_speed"))
+        experiment_id = connection.execute(text("SELECT id FROM thunderstorm_experiment")).scalar_one()
+        connection.execute(text(
+            "INSERT INTO thunderstorm (experiment_id, label, date_time_start, date_time_end, "
+            "number_of_lightnings) VALUES (:e, 999, :at, :at, 1)"), {"e": experiment_id, "at": day})
+    with caplog.at_level(logging.ERROR):
+        assert sweep.main(defaults_run(arguments, tmp_path, day)) == 1
+    assert "do not match" in caplog.text
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT count(*) FROM thunderstorm_speed")).scalar() == 0
+
+
 # --- the time shuffle: the generator and the permutation ------------------------------
 
 def test_the_generator_is_park_and_millers_minimal_standard():
@@ -955,6 +1149,7 @@ def test_the_same_seed_repeats_a_shuffle_and_the_next_one_differs():
 #: Every stored thunderstorm of an experiment: its zone flashes, its duration from all its
 #: flashes, and the zone flashes' concave hull in PostGIS. Its flashes are its linked strokes
 #: that represent one, staged with their zone flag and coordinates in ``representative_stroke``.
+#: Its speeds come from :data:`STORM_FLASHES_SQL`.
 STORMS_SQL = """
 SELECT s.zone_flashes, s.duration_min,
        CASE WHEN GeometryType(s.hull) = 'POLYGON' THEN ST_Area(s.hull) / 1e6 END AS hull_area_km2
@@ -976,10 +1171,23 @@ ORDER BY s.id
 """
 
 
+#: Every flash of every stored thunderstorm of an experiment, from the database: its
+#: linked strokes that represent one, by storm and representative id.
+STORM_FLASHES_SQL = """
+SELECT link.thunderstorm_id, EXTRACT(EPOCH FROM l.date_time) AS seconds, r.x, r.y
+FROM thunderstorm_lightning AS link
+JOIN representative_stroke AS r ON r.id = link.lightning_id
+JOIN lightning AS l ON l.id = link.lightning_id
+WHERE link.experiment_id = :experiment_id
+ORDER BY link.thunderstorm_id, r.id
+"""
+
+
 def stored_statistics(engine, provider_id: int, parameters, experiment_id: int,
                       start: datetime.datetime, end: datetime.datetime, region) -> dict:
     """A stored run's statistics, from its stored thunderstorms and their links (the hull
-    in PostGIS): what the sweep's memory path must give."""
+    in PostGIS, the speeds from each storm's flashes read back): what the sweep's memory
+    path must give."""
     strokes = sweep.read_strokes(engine, provider_id, "MeteoCat", start, end)
     flashes = strokes_to_flashes(strokes)
     zone = zone_stroke_counts(flashes, in_zone(region, strokes.x, strokes.y)) > 0
@@ -988,13 +1196,17 @@ def stored_statistics(engine, provider_id: int, parameters, experiment_id: int,
                        "id integer, zone boolean, x double precision, y double precision",
                        zip(flashes.representative_id.tolist(), zone.tolist(), flashes.x.tolist(),
                            flashes.y.tolist()))
+        by_storm: dict[int, list] = {}
+        for row in connection.execute(text(STORM_FLASHES_SQL), {"experiment_id": experiment_id}):
+            by_storm.setdefault(row.thunderstorm_id, []).append((float(row.seconds), row.x, row.y))
+        speeds = [storm_speeds(*np.array(by_storm[storm_id]).T) for storm_id in sorted(by_storm)]
         storms = [Storm(flashes=row.zone_flashes,
                         area_km2=None if row.hull_area_km2 is None else float(row.hull_area_km2),
-                        duration_min=float(row.duration_min))
-                  for row in connection.execute(text(STORMS_SQL), {
+                        duration_min=float(row.duration_min), speeds=speed)
+                  for row, speed in zip(connection.execute(text(STORMS_SQL), {
                       "experiment_id": experiment_id, "srid": parameters.srid,
                       "ratio": float(DEFAULT_HULL_PARAMETERS["ratio"]),
-                      "allow_holes": bool(DEFAULT_HULL_PARAMETERS["allow_holes"])})]
+                      "allow_holes": bool(DEFAULT_HULL_PARAMETERS["allow_holes"])}), speeds)]
         connection.rollback()
     counts = sweep.zone_flash_counts(flashes, zone,
                                      getattr(parameters, "max_location_error_km", None))
@@ -1123,7 +1335,8 @@ def test_the_gap_option_adds_its_file_and_changes_nothing_else(database, tmp_pat
         reader = csv.DictReader(file)
         assert reader.fieldnames == ["episode", "start", "end", "run", "seed", "flashes",
                                      "experiment_id", "max_distance_km",
-                                     "max_time_difference_min", *sweep.STATISTIC_COLUMNS]
+                                     "max_time_difference_min", *sweep.STATISTIC_COLUMNS,
+                                     *sweep.SPEED_COLUMNS]
         records = list(reader)
     sensitivity = list(csv.DictReader((tmp_path / "plain" / name).open()))
     episodes = list(csv.DictReader(episodes_path.open()))
@@ -1329,7 +1542,7 @@ def gap_file(path: Path, rows: list[tuple[str, str, str, int, int]], periods: bo
     for episode, run, seed, d, t in rows:
         cells = [episode, "2020-07-15T14:06:00+00:00", "2020-07-15T14:14:00+00:00"] if periods else []
         cells += [run, seed, "3", "1" if run == "real" else "", str(d), str(t),
-                  *["0"] * len(sweep.STATISTIC_COLUMNS)]
+                  *["0"] * (len(columns) - len(cells) - 6)]
         lines.append(",".join(cells))
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
@@ -1381,6 +1594,20 @@ def test_another_algorithm_s_gap_file_is_refused(tmp_path):
     path = gap_file(tmp_path / "gap.csv", two_shuffles("1", 10))
     with pytest.raises(ValueError, match="columns"):
         sweep.gap_file_blocks(path, sweep.gap_file_columns(CELLSEARCH, True), 2, sweep.SEED)
+
+
+def test_a_gap_file_written_before_the_speed_columns_is_refused(tmp_path):
+    """Jaume, 2026-12-01: refused, to be backed up and deleted by hand, rather than
+    replaced (its shuffles have to run again for their speeds anyway)."""
+    path = gap_file(tmp_path / "gap.csv", two_shuffles("1", 10))
+    columns = sweep.gap_file_columns(TIME_DISTANCE, True)
+    old = columns[:len(columns) - len(sweep.SPEED_COLUMNS)]
+    lines = path.read_text(encoding="utf-8").splitlines()
+    path.write_text("\n".join([",".join(old)] + [",".join(line.split(",")[:len(old)])
+                                                for line in lines[1:]]) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="written before the speed columns.*back it up and "
+                                         "delete it"):
+        sweep.gap_file_blocks(path, columns, 2, sweep.SEED)
 
 
 def test_the_two_episodes_of_one_pair_are_each_complete(tmp_path):
