@@ -18,7 +18,9 @@ from matplotlib.patches import Rectangle
 from matplotlib.text import Text
 
 from gisfire_experiments.thunderstorms import gap_chart as chart
+from gisfire_experiments.thunderstorms.gap_statistic import SPEED_SUMMARY_COLUMNS
 from gisfire_experiments.thunderstorms.gap_statistic import SUMMARY_COLUMNS
+from gisfire_experiments.thunderstorms.sweep import SPEED_VALUES
 
 matplotlib.use("Agg")
 
@@ -403,3 +405,134 @@ def test_the_text_is_in_nimbus_sans():
     matrix, maxima = chart.charts(summary(), width=8)
     assert matrix.axes[0].xaxis.label.get_fontname() == "Nimbus Sans"
     assert maxima.axes[0].yaxis.label.get_fontname() == "Nimbus Sans"
+
+
+# --- the speeds (a summary of gap_statistic --speeds) --------------------------------------
+
+SPEED_NAME = "time_distance_galanaki_MeteoCat_gap_catalunya-100-q1_speed_gap_summary.csv"
+
+
+def speed_summary(median=None, levels=TD) -> pd.DataFrame:
+    """A summary as ``gap_statistic --speeds`` writes it: the seven speeds one after the other,
+    each as :func:`summary`, its medians ``median(speed, combination)`` (by default 10 + its
+    row)."""
+    parts = []
+    for speed in SPEED_VALUES:
+        part = summary(levels, median=(lambda c, s=speed: median(s, c)) if median else None)
+        parts.append(part.assign(speed=speed, above=2, below=1))
+    return pd.concat(parts, ignore_index=True)[["speed", *levels, *SPEED_SUMMARY_COLUMNS]]
+
+
+def test_a_speed_figure_has_its_scale_label_and_ticks_in_km_h():
+    matrix, _ = chart.charts(summary(), width=5, speed_scale=40.0)
+    image, bar = matrix.axes[0].images[0], matrix.axes[1]
+    assert (image.norm.vmin, image.norm.vmax) == (0.0, 40.0)
+    assert bar.get_ylabel() == "Median speed gap (km/h)"
+    assert bar.get_yticks().tolist() == [0.0, 20.0, 40.0]
+    matrix, _ = chart.charts(summary(), width=8, language="ca", speed_scale=40.0)
+    assert matrix.axes[1].get_ylabel() == "Gap medià de velocitat (km/h)"
+    assert matrix.axes[1].get_yticks().tolist() == [0.0, 10.0, 20.0, 30.0, 40.0]
+    # Round ticks inside a scale that ends between them.
+    assert chart.charts(summary(), width=5, speed_scale=37.3)[0].axes[1].get_yticks().tolist() == [
+        0.0, 20.0]
+    assert chart.charts(summary(), width=8, speed_scale=37.3)[0].axes[1].get_yticks().tolist() == [
+        0.0, 10.0, 20.0, 30.0]
+
+
+@pytest.mark.parametrize("top, intervals, ticks", [
+    (40.0, 2, [0, 20, 40]), (40.0, 4, [0, 10, 20, 30, 40]), (37.3, 2, [0, 20]),
+    (215.59, 4, [0, 50, 100, 150, 200]), (215.59, 2, [0, 100, 200]),
+    (11.2, 4, [0, 2.5, 5, 7.5, 10]), (66.27, 2, [0, 25, 50]), (66.27, 4, [0, 20, 40, 60])])
+def test_the_speed_ticks_are_the_finest_round_step_leaving_at_most_the_intervals(top, intervals,
+                                                                               ticks):
+    """Steps of 1, 2, 2.5 or 5 × 10^k, from 0, inside the scale (Catalonia's tops: 215.59,
+    11.20 and 66.27 km/h)."""
+    assert chart.speed_ticks(top, intervals) == pytest.approx(ticks)
+
+
+def test_nothing_of_a_speed_figure_is_cut_at_either_width():
+    """Its colour bar's label is the longest text ("Gap medià de velocitat (km/h)"), and its
+    ticks may reach three digits."""
+    for width in (5, 8):
+        for language in ("en", "ca"):
+            for figure in chart.charts(summary(CATALONIA, median=lambda c: 215.59), width=width,
+                                       language=language, speed_scale=215.59):
+                canvas = FigureCanvasAgg(figure)
+                canvas.draw()
+                renderer = canvas.get_renderer()
+                box = figure.bbox
+                for text in figure.findobj(Text):
+                    if text.get_visible() and text.get_text():
+                        extent = text.get_window_extent(renderer)
+                        assert box.x0 <= extent.x0 and extent.x1 <= box.x1, text.get_text()
+                        assert box.y0 <= extent.y0 and extent.y1 <= box.y1, text.get_text()
+
+
+def test_a_cell_without_a_speed_gap_is_left_blank():
+    data = summary(median=lambda c: np.nan if td("2", "4")(c) else (30.0 if td("5", "16")(c)
+                                                                    else 12.4))
+    matrix, _ = chart.charts(data, width=8, speed_scale=30.0)
+    ax = matrix.axes[0]
+    assert np.isnan(np.asarray(ax.images[0].get_array(), dtype=float)[0, 0])
+    texts = {t.get_position(): t.get_text() for t in ax.texts}
+    assert (0, 0) not in texts
+    assert texts[(1, 1)] == "30" and texts[(2, 2)] == "12"
+    assert [centre(box) for box in boxes(ax, ORANGE)] == [pytest.approx((1.0, 1.0))]
+
+
+def test_a_speed_summary_draws_both_figures_of_each_speed_on_one_scale(tmp_path, caplog,
+                                                                        monkeypatch):
+    """The largest median of the file, 40 km/h (Hayward at D 5, T 16), is every figure's top."""
+    data = speed_summary(lambda s, c: 40.0 if s == "hayward" and td("5", "16")(c) else 10.0)
+    source = write(tmp_path, data, SPEED_NAME)
+    scales = []
+    charts = chart.charts
+    monkeypatch.setattr(chart, "charts", lambda *a, **k: (scales.append(k["speed_scale"]),
+                                                          charts(*a, **k))[1])
+    caplog.set_level("INFO")
+    assert chart.main([str(source), "--width", "8", "--speeds"]) == 0
+    assert scales == [40.0] * 7
+    stem = source.stem
+    assert sorted(path.name for path in tmp_path.glob("*.png")) == sorted(
+        f"{stem}_{speed}_{kind}_8cm_en.png" for speed in SPEED_VALUES
+        for kind in ("matrix", "maxima"))
+    width_px, height_px, _ = png_size(tmp_path / f"{stem}_lag_space_matrix_8cm_en.png")
+    assert (width_px, height_px) == (1890, 1890)
+    assert "Speed gaps: one scale from 0 to 40.00 km/h for the 7 speeds" in caplog.text
+    assert "hayward: largest median gap 40.00 km/h: D 5 km, T 16 min" in caplog.text
+    assert "hayward: default D 10 km, T 16 min: median gap 10.00 km/h" in caplog.text
+    assert "Episodes without a maximum" not in caplog.text
+
+
+def test_a_speed_without_any_gap_draws_nothing(tmp_path, caplog):
+    data = speed_summary(lambda s, c: np.nan if s == "local_min" else 10.0)
+    source = write(tmp_path, data, SPEED_NAME)
+    caplog.set_level("INFO")
+    assert chart.main([str(source), "--speeds"]) == 0
+    assert len(list(tmp_path.glob("*.png"))) == 6 * 2
+    assert not list(tmp_path.glob("*_local_min_*.png"))
+    assert "local_min: no gap in any combination, no figure" in caplog.text
+
+
+def test_a_speed_summary_of_one_combination_is_refused(tmp_path, caplog):
+    source = write(tmp_path, speed_summary(levels={"max_distance_km": ["10"],
+                                                   "max_time_difference_min": ["16"]}),
+                   SPEED_NAME)
+    assert chart.main([str(source), "--speeds"]) == 1
+    assert "one combination" in caplog.text
+    assert not list(tmp_path.glob("*.png"))
+
+
+def test_a_speed_summary_is_drawn_only_with_speeds(tmp_path, caplog):
+    """Jaume, 2026-12-06: the speed figures are not used in his study, so never by default."""
+    source = write(tmp_path, speed_summary(), SPEED_NAME)
+    assert chart.main([str(source), "--width", "8"]) == 1
+    assert "is a speed summary: its figures are drawn only with --speeds" in caplog.text
+    assert not list(tmp_path.glob("*.png"))
+
+
+def test_speeds_refuses_a_summary_of_the_isolated_flashes(tmp_path, caplog):
+    source = write(tmp_path, summary())
+    assert chart.main([str(source), "--speeds"]) == 1
+    assert "has no speed column" in caplog.text
+    assert not list(tmp_path.glob("*.png"))

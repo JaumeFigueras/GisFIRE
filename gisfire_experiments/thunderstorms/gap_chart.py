@@ -7,7 +7,7 @@ episode's maximum falls.
 
     python3 -m gisfire_experiments.thunderstorms.gap_chart \\
         time_distance_galanaki_FMI_gap_finland-100-q1_gap_summary.csv \\
-        [--width 5|8] [--x D] [--y T] [--language ca] [--output-dir DIR]
+        [--width 5|8] [--x D] [--y T] [--language ca] [--output-dir DIR] [--speeds]
 
 Draws the summary written by :mod:`gisfire_experiments.thunderstorms.gap_statistic`
 (``<input>_gap_summary.csv``), of any algorithm: the summary is enough, the per-episode file
@@ -75,6 +75,28 @@ maximum and the files written.
 A summary of one combination (a ``--defaults`` sweep) has no matrix and is refused, as is
 a file that is not a gap summary, a symbol that is not one of its parameters, and the same
 parameter on both axes.
+
+Speeds
+------
+
+A speed summary (``<input>_speed_gap_summary.csv``, from ``gap_statistic --speeds``; Jaume,
+2026-12-05) is drawn **only with** ``--speeds``: without it the summary is refused and
+nothing is written, since the speed figures are not used in the study (Jaume, 2026-12-06),
+and ``--speeds`` refuses a summary of the isolated flashes. It gives the same two figures
+for each of its seven speeds,
+``<summary>_<speed>_matrix_<width>cm_<language>.png`` and ``…_maxima_…``, drawn as above
+(the orange box on that speed's own largest median gap, the default's box, the numbers at
+8 cm in whole km/h, the bubbles, the slice of four parameters) but for the scale: it runs
+from 0 to the summary's largest median gap, over its seven speeds and all their
+combinations, the same in the seven figures of a file, so the speeds of one file compare
+but different files do not. The colour bar is labelled "Median speed gap (km/h)" ("Gap
+medià de velocitat (km/h)") and ticked from 0 at the finest step of 1, 2, 2.5 or 5 × 10ⁿ
+that leaves at most 2 intervals at 5 cm and 4 at 8 cm (:func:`speed_ticks`). A cell
+without a gap (no episode with a speed there) is left white and without a number; a speed
+without a gap anywhere draws no figure (logged). The log gives, per speed, the largest
+median gap and the default's, not the episodes without a maximum (``n`` changes from cell
+to cell: ``gap_statistic --speeds`` logs them). Every figure is drawn before any is
+written, so a refused summary writes none.
 """
 
 from __future__ import annotations
@@ -101,6 +123,7 @@ from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 
 from gisfire_experiments.thunderstorms import sobol_chart
+from gisfire_experiments.thunderstorms.gap_statistic import SPEED_SUMMARY_COLUMNS
 from gisfire_experiments.thunderstorms.gap_statistic import SUMMARY_COLUMNS
 from gisfire_experiments.thunderstorms.sweep import GRIDS
 from gisfire_experiments.thunderstorms.sweep import parameter_grid
@@ -108,8 +131,10 @@ from src.apps.thunderstorms.build_thunderstorms import LOG_FORMAT
 
 #: The figures' text, by language.
 LABELS = {
-    "en": {"colorbar": "Median gap (points)", "decimal": "."},
-    "ca": {"colorbar": "Gap medià (punts)", "decimal": ","},
+    "en": {"colorbar": "Median gap (points)", "speed_colorbar": "Median speed gap (km/h)",
+           "decimal": "."},
+    "ca": {"colorbar": "Gap medià (punts)", "speed_colorbar": "Gap medià de velocitat (km/h)",
+           "decimal": ","},
 }
 
 #: The matrix's colours: the 9 blues of every gradient, light to dark, interpolated.
@@ -138,6 +163,12 @@ MAXIMA_RIGHT_CM = 0.25
 COLORBAR_CM = (0.15, 0.2)
 COLORBAR_TICKS = {5: [0, 50, 100], 8: [0, 25, 50, 75, 100]}
 
+#: A speed figure's colour bar: at most this many intervals between round ticks, by width.
+SPEED_TICK_INTERVALS = {5: 2, 8: 4}
+
+#: The round steps of a speed figure's colour bar, times a power of 10.
+SPEED_TICK_STEPS = (1, 2, 2.5, 5)
+
 #: The lines of the two boxes, in points.
 MAXIMUM_LINE_PT = 1.0
 DEFAULT_LINE_PT = 0.5
@@ -156,9 +187,12 @@ DPI = sobol_chart.DPI
 
 
 def read(path: Path) -> pd.DataFrame:
-    """A ``_gap_summary.csv``, its parameters as text (as written), an empty level as NaN."""
+    """A ``_gap_summary.csv`` (or ``_speed_gap_summary.csv``), its parameters as text (as
+    written), an empty level as NaN."""
     columns = list(pd.read_csv(path, nrows=0).columns)
-    return pd.read_csv(path, dtype={name: str for name in columns if name not in SUMMARY_COLUMNS})
+    return pd.read_csv(path, dtype={name: str for name in columns
+                                    if name not in SUMMARY_COLUMNS
+                                    and name not in SPEED_SUMMARY_COLUMNS})
 
 
 def level_order(values: pd.Series) -> list[Any]:
@@ -277,10 +311,24 @@ def _label_step(ax: Axes, axis: str) -> int:
     return max(1, math.ceil((largest + LABEL_GAP_PT * scale) / (cell * scale)))
 
 
+def speed_ticks(top: float, intervals: int) -> list[float]:
+    """The ticks from 0 to ``top`` at the finest step of ``SPEED_TICK_STEPS`` × 10^k that
+    leaves at most ``intervals`` intervals between them."""
+    exponent = math.floor(math.log10(top / intervals))   # its 1 × 10^k is at most top / intervals
+    while True:
+        for mantissa in SPEED_TICK_STEPS:
+            step = mantissa * 10.0 ** exponent
+            if top // step <= intervals:
+                return [k * step for k in range(int(top // step) + 1)]
+        exponent += 1
+
+
 def charts(summary: pd.DataFrame, x: str | None = None, y: str | None = None, width: int = 5,
-           language: str = "en") -> tuple[Figure, Figure]:
+           language: str = "en", speed_scale: float | None = None) -> tuple[Figure, Figure]:
     """The matrix and the maxima of a ``_gap_summary.csv`` as :func:`read` reads it (see the
-    module's docstring).
+    module's docstring), or of one speed of a ``_speed_gap_summary.csv`` (its rows of that
+    speed, without the ``speed``, ``above`` and ``below`` columns) on a scale from 0 to
+    ``speed_scale`` km/h.
 
     Raises
     ------
@@ -316,8 +364,9 @@ def charts(summary: pd.DataFrame, x: str | None = None, y: str | None = None, wi
         for axes in (ax, other):
             axes.set_xlim(-0.5, len(x_levels) - 0.5)
             axes.set_ylim(-0.5, len(y_levels) - 0.5)
-        norm = Normalize(*SCALE)
-        image = ax.imshow(np.clip(medians, *SCALE), cmap=COLORMAP, norm=norm, origin="lower",
+        scale = SCALE if speed_scale is None else (0.0, speed_scale)
+        norm = Normalize(*scale)
+        image = ax.imshow(np.clip(medians, *scale), cmap=COLORMAP, norm=norm, origin="lower",
                           aspect="auto", interpolation="nearest")
         if width == NUMBERS_WIDTH_CM:
             for (j, i), median in np.ndenumerate(medians):
@@ -333,8 +382,12 @@ def charts(summary: pd.DataFrame, x: str | None = None, y: str | None = None, wi
         position = ax.get_position()
         gap, bar_width = (length / width for length in COLORBAR_CM)
         bar_axes = matrix.add_axes((position.x1 + gap, position.y0, bar_width, position.height))
-        bar = matrix.colorbar(image, cax=bar_axes, ticks=COLORBAR_TICKS[width])
-        bar.set_label(labels["colorbar"])
+        if speed_scale is None:
+            ticks = COLORBAR_TICKS[width]
+        else:
+            ticks = speed_ticks(speed_scale, SPEED_TICK_INTERVALS[width])
+        bar = matrix.colorbar(image, cax=bar_axes, ticks=ticks)
+        bar.set_label(labels["colorbar" if speed_scale is None else "speed_colorbar"])
         bar.outline.set_linewidth(0.5)
         bar_axes.tick_params(length=2.0, width=0.5)
 
@@ -368,8 +421,10 @@ def charts(summary: pd.DataFrame, x: str | None = None, y: str | None = None, wi
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Draw a gap statistic summary: the matrix of median gaps and the episodes' "
-                    "maxima (two PNGs).")
-    parser.add_argument("summary", type=Path, help="a _gap_summary.csv file of gap_statistic")
+                    "maxima (two PNGs, or two per speed of a speed summary).")
+    parser.add_argument("summary", type=Path,
+                        help="a _gap_summary.csv (or _speed_gap_summary.csv) file of "
+                             "gap_statistic")
     parser.add_argument("--width", type=int, choices=WIDTHS_CM, default=WIDTHS_CM[0],
                         help="the figures' width (and height), in cm (default: 5)")
     parser.add_argument("--x", default=None,
@@ -380,10 +435,58 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
                         help="the language of the figures' text (default: en)")
     parser.add_argument("--output-dir", type=Path, default=None,
                         help="where the two PNGs go (default: beside the summary)")
+    parser.add_argument("--speeds", action="store_true",
+                        help="draw a _speed_gap_summary.csv, refused without it (the speed "
+                             "figures are never drawn by default)")
     parser.add_argument("--log-level", default=os.getenv("GISFIRE_LOG_LEVEL", "INFO"),
                         choices=["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"],
                         help="verbosity (env: GISFIRE_LOG_LEVEL, default INFO)")
     return parser.parse_args(argv)
+
+
+def speed_main(data: pd.DataFrame, args: argparse.Namespace, directory: Path,
+               logger: logging.Logger) -> int:
+    """:func:`main` for a ``_speed_gap_summary.csv``: the two figures of each speed, on one
+    scale from 0 to the summary's largest median gap, all drawn before any is written.
+
+    Raises
+    ------
+    ValueError
+        As :func:`check`, for any speed.
+    """
+    scale = float(data["median"].max())
+    logger.info("Speed gaps: one scale from 0 to %.2f km/h for the %d speeds", scale,
+                data["speed"].nunique())
+    drawn = []
+    for speed, part in data.groupby("speed", sort=False):
+        part = part.drop(columns=["speed", "above", "below"]).reset_index(drop=True)
+        if part["median"].isna().all():
+            logger.info("%s: no gap in any combination, no figure", speed)
+            continue
+        paths = [directory / f"{args.summary.stem}_{speed}_{kind}_{args.width}cm_"
+                              f"{args.language}.png" for kind in ("matrix", "maxima")]
+        drawn.append((speed, part, paths, charts(part, args.x, args.y, args.width,
+                                                 args.language, speed_scale=scale)))
+    directory.mkdir(parents=True, exist_ok=True)
+    for speed, part, paths, figures in drawn:
+        for figure, path in zip(figures, paths):
+            figure.savefig(path, dpi=DPI, format="png", facecolor=COLORS["surface"])
+        algorithm, x_field, y_field = check(part, args.x, args.y)
+        grid = GRIDS[algorithm]
+        top = part.loc[part["median"].idxmax()]
+        logger.info("%s: largest median gap %.2f km/h: %s", speed, top["median"],
+                    describe(grid, top))
+        others = [field for field in grid if field not in (x_field, y_field)]
+        if others:
+            logger.info("%s: the matrix is the slice %s", speed, describe(grid, top, others))
+        default = default_of(algorithm)
+        rows = part[matching(part, default)]
+        logger.info("%s: default %s: %s", speed, describe(grid, default),
+                    "not in the grid" if not len(rows) else "no gap"
+                    if pd.isna(rows["median"].iloc[0])
+                    else f"median gap {rows['median'].iloc[0]:.2f} km/h")
+        logger.info("Wrote %s and %s", *paths)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -399,6 +502,14 @@ def main(argv: list[str] | None = None) -> int:
         logger.warning("%s is not installed: the figures use matplotlib's default font", FONT)
     try:
         data = read(args.summary)
+        if "speed" in data.columns and not args.speeds:
+            raise ValueError(f"{args.summary} is a speed summary: its figures are drawn only "
+                             f"with --speeds")
+        if args.speeds and "speed" not in data.columns:
+            raise ValueError(f"{args.summary} has no speed column: --speeds draws a summary of "
+                             f"gap_statistic --speeds")
+        if args.speeds:
+            return speed_main(data, args, directory, logger)
         figures = charts(data, args.x, args.y, args.width, args.language)
         directory.mkdir(parents=True, exist_ok=True)
         for figure, path in zip(figures, paths):

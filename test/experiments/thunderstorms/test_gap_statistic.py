@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 
 from gisfire_experiments.thunderstorms import gap_statistic as gap
-from gisfire_experiments.thunderstorms.sweep import (GRIDS, SEED, SPEED_COLUMNS,
+from gisfire_experiments.thunderstorms.sweep import (GRIDS, SEED, SPEED_COLUMNS, SPEED_VALUES,
                                                      STATISTIC_COLUMNS, gap_file_columns,
                                                      next_seed)
 
@@ -302,3 +302,154 @@ def test_a_bad_file_is_reported_not_raised(tmp_path, caplog):
         columns=["run", "seed", "flashes"]).to_csv(source, index=False)
     assert gap.main([str(source)]) == 1
     assert "not a sweep's gap file" in caplog.text
+
+
+# --- the speeds (--speeds) ----------------------------------------------------------
+
+def speed_table(parameters: dict[str, list], real, shuffled, episodes=(1,),
+                shuffles=3) -> pd.DataFrame:
+    """A gap file with the sweep's speeds: for each speed of ``SPEED_VALUES``, the median over
+    a run's storms is ``real(speed, episode, **levels)`` on its real row and ``shuffled(speed,
+    episode, shuffle, **levels)`` on its shuffled ones (NaN: no storm has that speed)."""
+    frame = gap_table(parameters, lambda e, **levels: 10.0, lambda e, b, **levels: 50.0,
+                      episodes=episodes, shuffles=shuffles)
+    frame = frame.assign(**dict.fromkeys(SPEED_COLUMNS, 1.0))
+    for speed in SPEED_VALUES:
+        frame[f"speed_{speed}_median_km_h"] = [
+            real(speed, row.episode, **levels) if row.run == "real" else
+            shuffled(speed, row.episode, row.seed - 1000, **levels)
+            for _, row in frame.iterrows()
+            for levels in [{name: row[name] for name in parameters}]]
+    return frame
+
+
+def test_the_speed_gap_is_the_real_speed_minus_the_shuffles_median_in_absolute_value():
+    """Shuffles of 20, 25 and 60 km/h: median 25, q1 22.5 and q3 42.5 (type 7). Least squares
+    is above them (30 and 40 km/h), Hayward below (10 and 0 km/h)."""
+    values, summary, no_maximum = gap.speed_analyse(speed_table(
+        {"x": [0, 1]},
+        lambda s, e, x: (30.0 + 10.0 * x) if s != "hayward" else 10.0 - 10.0 * x,
+        lambda s, e, b, x: [20.0, 25.0, 60.0][b]))
+    assert list(values.columns) == ["speed", "episode", "flashes", "x", *gap.SPEED_VALUE_COLUMNS]
+    assert gap.SPEED_VALUE_COLUMNS == ["real_km_h", "shuffles", "shuffled_median_km_h",
+                                       "shuffled_q1_km_h", "shuffled_q3_km_h", "signed_gap_km_h",
+                                       "gap_km_h", "best"]
+    assert values.speed.unique().tolist() == SPEED_VALUES
+    assert len(values) == 7 * 2
+    row = at(values, speed="least_squares", x=1)
+    assert (row.real_km_h, row.shuffles, row.shuffled_median_km_h) == (40.0, 3, 25.0)
+    assert (row.shuffled_q1_km_h, row.shuffled_q3_km_h) == (pytest.approx(22.5),
+                                                            pytest.approx(42.5))
+    assert (row.signed_gap_km_h, row.gap_km_h, row.best) == (15.0, 15.0, 1.0)
+    row = at(values, speed="hayward", x=1)
+    assert (row.signed_gap_km_h, row.gap_km_h, row.best) == (-25.0, 25.0, 1.0)
+    assert at(values, speed="hayward", x=0).gap_km_h == 15.0
+    assert list(summary.columns) == ["speed", "x", *gap.SPEED_SUMMARY_COLUMNS]
+    assert gap.SPEED_SUMMARY_COLUMNS == ["n", "above", "below", "mean", "median", "q1", "q3",
+                                         "iqr", "min", "max", "episodes_best", "bootstrap_best"]
+    assert summary.speed.tolist() == [speed for speed in SPEED_VALUES for _ in range(2)]
+    row = at(summary, speed="hayward", x=1)
+    assert (row.n, row.above, row.below, row["median"]) == (1, 0, 1, 25.0)
+    assert (row.episodes_best, row.bootstrap_best) == (1.0, 1.0)
+    assert no_maximum == dict.fromkeys(SPEED_VALUES, [])
+
+
+def test_a_missing_speed_leaves_its_shuffle_or_its_episode_out():
+    """Episode 1: one shuffle of three without a speed at x = 1. Episode 2: no shuffle with a
+    speed at x = 0, no real speed at x = 1."""
+    values, summary, _ = gap.speed_analyse(speed_table(
+        {"x": [0, 1]},
+        lambda s, e, x: np.nan if (e, x) == (2, 1) else 30.0 + x,
+        lambda s, e, b, x: np.nan if (e, x, b) in ((1, 1, 2), (2, 0, 0), (2, 0, 1), (2, 0, 2))
+        else [20.0, 24.0, 60.0][b], episodes=(1, 2)))
+    row = at(values, speed="lag_space", episode=1, x=1)
+    assert (row.shuffles, row.shuffled_median_km_h, row.gap_km_h) == (2, 22.0, 9.0)
+    row = at(values, speed="lag_space", episode=2, x=0)
+    assert row.shuffles == 0
+    assert np.isnan(row.shuffled_median_km_h) and np.isnan(row.gap_km_h)
+    assert row.best == 0.0
+    row = at(values, speed="lag_space", episode=2, x=1)
+    assert np.isnan(row.real_km_h) and np.isnan(row.gap_km_h)
+    # Episode 2 has no gap at all: no maximum; each cell's median is over the episodes it has.
+    assert at(summary, speed="lag_space", x=0).n == 1
+    assert at(summary, speed="lag_space", x=1).n == 1
+    assert at(summary, speed="lag_space", x=1)["median"] == 9.0
+
+
+def test_an_episode_without_a_gap_has_no_maximum_and_ties_are_split():
+    values, summary, no_maximum = gap.speed_analyse(speed_table(
+        {"x": [0, 1, 2]},
+        lambda s, e, x: np.nan if e == 2 else (40.0 if x else 30.0),
+        lambda s, e, b, x: 20.0, episodes=(1, 2)))
+    assert no_maximum == dict.fromkeys(SPEED_VALUES, [2])
+    assert at(values, speed="local_max", episode=1, x=1).best == pytest.approx(0.5)
+    assert at(values, speed="local_max", episode=1, x=2).best == pytest.approx(0.5)
+    assert at(values, speed="local_max", episode=1, x=0).best == 0.0
+    assert (values.loc[values.episode == 2, "best"] == 0.0).all()
+    assert at(summary, speed="local_max", x=1).episodes_best == pytest.approx(0.5)
+
+
+def test_above_and_below_count_the_episodes_by_the_side_of_the_real_speed():
+    """Episodes 1 to 4 at 30, 10, 20 km/h and none, against shuffles of 20 km/h."""
+    _, summary, _ = gap.speed_analyse(speed_table(
+        {"x": [0, 1]}, lambda s, e, x: [30.0, 10.0, 20.0, np.nan][e - 1],
+        lambda s, e, b, x: 20.0, episodes=(1, 2, 3, 4)))
+    row = at(summary, speed="local_mean", x=0)
+    assert (row.n, row.above, row.below) == (3, 1, 1)
+    assert (row["median"], row["min"], row["max"]) == (10.0, 0.0, 10.0)
+
+
+def test_the_bootstrap_takes_each_median_over_the_episodes_with_a_gap():
+    """The draws of seed 1 (see above): episodes 0, 0 | 1, 0 | 1, 0 | 0, 1. With episode 0's
+    gap only at x and episode 1's only at y, the first sample has no median at y."""
+    gaps = np.array([[10.0, np.nan], [np.nan, 20.0]])
+    assert gap.bootstrap_best(gaps, resamples=4, seed=1) == pytest.approx([0.25, 0.75])
+    assert gap.maxima(np.array([[np.nan, np.nan], [np.nan, 3.0]])).tolist() == [[0.0, 0.0],
+                                                                               [0.0, 1.0]]
+
+
+def test_the_speed_gap_refuses_what_the_gap_refuses_and_a_file_without_speeds():
+    frame = speed_table({"x": [0, 1]}, lambda s, e, x: 30.0, lambda s, e, b, x: 20.0,
+                        episodes=(1, 2))
+    real = frame.index[(frame.run == "real") & (frame.episode == 2)]
+    with pytest.raises(ValueError, match="episode 2, x 0: 0 real and 3 shuffled"):
+        gap.speed_analyse(frame.drop(index=real[0]))
+    with pytest.raises(ValueError, match="no speed columns"):
+        gap.speed_analyse(frame.drop(columns=SPEED_COLUMNS))
+
+
+def test_the_command_line_with_speeds_writes_the_speed_gaps_and_their_summary(tmp_path,
+                                                                             caplog):
+    source = tmp_path / "time_distance_galanaki_MeteoCat_gap_catalunya-100-q1.csv"
+    speed_table({"max_distance_km": [5, 10], "max_time_difference_min": [16]},
+                lambda s, e, **levels: 20.0 + levels["max_distance_km"],
+                lambda s, e, b, **levels: 20.0, episodes=(184, 352)).to_csv(source, index=False)
+    caplog.set_level("INFO")
+    assert gap.main([str(source), "--speeds", "--output-dir", str(tmp_path / "out")]) == 0
+    stem = source.stem
+    assert sorted(path.name for path in (tmp_path / "out").iterdir()) == [
+        f"{stem}_speed_gap.csv", f"{stem}_speed_gap_summary.csv"]
+    rows = list(csv.DictReader((tmp_path / "out" / f"{stem}_speed_gap.csv").open()))
+    assert list(rows[0]) == ["speed", "episode", "flashes", "max_distance_km",
+                             "max_time_difference_min", *gap.SPEED_VALUE_COLUMNS]
+    assert len(rows) == 7 * 2 * 2
+    assert (rows[0]["speed"], rows[0]["max_distance_km"], rows[0]["gap_km_h"]) == (
+        "least_squares", "5", "5.000000")
+    summary = list(csv.DictReader((tmp_path / "out" / f"{stem}_speed_gap_summary.csv").open()))
+    assert list(summary[0]) == ["speed", "max_distance_km", "max_time_difference_min",
+                                *gap.SPEED_SUMMARY_COLUMNS]
+    assert len(summary) == 7 * 2
+    assert ("least_squares: largest median gap 10.00 km/h: max_distance_km 10, "
+            "max_time_difference_min 16") in caplog.text
+    assert "least_squares: episodes without a maximum (no gap above 0): none" in caplog.text
+    assert ("least_squares: the real speed above the shuffles' median in 4 episode "
+            "combination(s), below in 0") in caplog.text
+
+
+def test_speeds_from_a_file_without_them_are_reported_not_raised(tmp_path, caplog):
+    source = tmp_path / "old_gap.csv"
+    gap_table({"x": [0, 1]}, lambda e, x: 10.0, lambda e, b, x: 50.0).to_csv(source,
+                                                                             index=False)
+    assert gap.main([str(source), "--speeds"]) == 1
+    assert "no speed columns" in caplog.text
+    assert not (tmp_path / "old_gap_speed_gap.csv").exists()
