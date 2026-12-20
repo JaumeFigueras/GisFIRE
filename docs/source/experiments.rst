@@ -33,11 +33,17 @@ built.
     quartiles of the episodes' flashes and the episodes in each quarter: the tool to set
     *G* with and to size the episodes of each network. Read-only.
 
+:doc:`experiments/episodes_histogram`
+    The histogram of those episodes' flashes: Sturges's number of bins, equally wide on
+    a logarithmic axis; a PNG, 12 cm wide at 600 dpi, in English or Catalan. Reads the
+    episodes file only.
+
 .. toctree::
    :maxdepth: 1
    :hidden:
 
    experiments/lightning_episodes
+   experiments/episodes_histogram
 
 Thunderstorm experiments
 ------------------------
