@@ -126,9 +126,11 @@ def test_the_files(tmp_path):
         ["2", "2018-07-03T20:00:00.000+00:00", "2018-07-03T21:00:00.000+00:00", "3600.000",
          "101", "150"]]
     assert study.quartiles_path(path) == tmp_path / "out" / "fmi_2018_quartiles.csv"
+    assert study.QUARTILE_COLUMNS[:4] == ["episodes", "flashes_total", "strokes_total",
+                                          "flashes_min"]
     assert list(csv.reader(study.quartiles_path(path).open())) == [
         study.QUARTILE_COLUMNS,
-        ["2", "101.00", "105.75", "110.50", "115.25", "120.00", "1", "0", "0", "1"]]
+        ["2", "221", "450", "101.00", "105.75", "110.50", "115.25", "120.00", "1", "0", "0", "1"]]
 
 
 def test_the_files_with_no_episode(tmp_path):
@@ -136,7 +138,7 @@ def test_the_files_with_no_episode(tmp_path):
     study.write_files(path, [])
     assert list(csv.reader(path.open())) == [study.EPISODE_COLUMNS]
     assert list(csv.reader(study.quartiles_path(path).open())) == [
-        study.QUARTILE_COLUMNS, ["0", *[""] * 9]]
+        study.QUARTILE_COLUMNS, ["0", "0", "0", *[""] * 9]]
 
 
 # --- a day of MeteoCat strokes ---------------------------------------------------------
@@ -277,7 +279,7 @@ def test_the_episodes_of_a_day(database, tmp_path, caplog):
          "3", "6"]]
     assert list(csv.reader(study.quartiles_path(path).open())) == [
         study.QUARTILE_COLUMNS,
-        ["2", "3.00", "3.50", "4.00", "4.50", "5.00", "1", "0", "0", "1"]]
+        ["2", "8", "15", "3.00", "3.50", "4.00", "4.50", "5.00", "1", "0", "0", "1"]]
     # The read from --from - G (23:00) to --to: 25 hours, logged as a line since the
     # output is not a terminal.
     assert "Hours read: 25/25 (100%)" in caplog.text

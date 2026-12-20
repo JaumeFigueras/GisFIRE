@@ -89,16 +89,17 @@ The files
 ``start`` and ``end`` (its first and last zone flashes, UTC, ISO 8601),
 ``duration_s``, ``flashes`` and ``strokes``.
 
-``<stem>_quartiles.csv`` beside it: one row, the number of kept ``episodes``, the
-minimum, quartiles and maximum of their flashes (``flashes_min``, ``flashes_q1``,
-``flashes_median``, ``flashes_q3``, ``flashes_max``), with NumPy's default method
-(linear interpolation, Hyndman & Fan's type 7), and how many episodes each quarter
-holds: ``episodes_to_q1`` (flashes ≤ Q1), ``episodes_q1_to_median`` (Q1 < flashes ≤
-median), ``episodes_median_to_q3`` (median < flashes ≤ Q3) and
-``episodes_q3_to_max`` (flashes > Q3). An episode on a quartile is in the lower
-quarter. Each quarter holds about a quarter of the episodes by construction; the
-counts differ when the number of episodes is not a multiple of 4, or when episodes
-tie at a quartile. Empty cells when no episode is kept.
+``<stem>_quartiles.csv`` beside it: one row, the number of kept ``episodes``, the sums of
+their flashes and strokes (``flashes_total``, ``strokes_total``), the minimum, quartiles
+and maximum of their flashes (``flashes_min``, ``flashes_q1``, ``flashes_median``,
+``flashes_q3``, ``flashes_max``), with NumPy's default method (linear interpolation,
+Hyndman & Fan's type 7), and how many episodes each quarter holds: ``episodes_to_q1``
+(flashes ≤ Q1), ``episodes_q1_to_median`` (Q1 < flashes ≤ median),
+``episodes_median_to_q3`` (median < flashes ≤ Q3) and ``episodes_q3_to_max``
+(flashes > Q3). An episode on a quartile is in the lower quarter. Each quarter holds
+about a quarter of the episodes by construction; the counts differ when the number of
+episodes is not a multiple of 4, or when episodes tie at a quartile. When no episode is
+kept, the first three are 0 and the rest empty.
 
 All the strokes of the period are held in memory: a year at a time is the natural
 run. While they are read, the progress is shown in hours of the period read
@@ -122,8 +123,8 @@ The first rows of ``fmi_2018.csv``::
 
 and ``fmi_2018_quartiles.csv``::
 
-    episodes,flashes_min,flashes_q1,flashes_median,flashes_q3,flashes_max,episodes_to_q1,episodes_q1_to_median,episodes_median_to_q3,episodes_q3_to_max
-    38,110.00,180.75,619.50,2425.00,68377.00,10,9,9,10
+    episodes,flashes_total,strokes_total,flashes_min,flashes_q1,flashes_median,flashes_q3,flashes_max,episodes_to_q1,episodes_q1_to_median,episodes_median_to_q3,episodes_q3_to_max
+    38,150796,272828,110.00,180.75,619.50,2425.00,68377.00,10,9,9,10
 
 The largest episode, 2018-08-01 06:56 to 08-06 18:03 UTC, holds 68 377 zone
 flashes over five and a half days: with G = 5 h the zone was never silent for
@@ -190,9 +191,9 @@ SELECT EXISTS (SELECT 1 FROM lightning WHERE data_provider_id = :provider_id AND
 EPISODE_COLUMNS = ["episode", "start", "end", "duration_s", "flashes", "strokes"]
 
 #: The quartiles file's columns.
-QUARTILE_COLUMNS = ["episodes", "flashes_min", "flashes_q1", "flashes_median", "flashes_q3",
-                    "flashes_max", "episodes_to_q1", "episodes_q1_to_median",
-                    "episodes_median_to_q3", "episodes_q3_to_max"]
+QUARTILE_COLUMNS = ["episodes", "flashes_total", "strokes_total", "flashes_min", "flashes_q1",
+                    "flashes_median", "flashes_q3", "flashes_max", "episodes_to_q1",
+                    "episodes_q1_to_median", "episodes_median_to_q3", "episodes_q3_to_max"]
 
 
 @dataclass(frozen=True)
@@ -401,12 +402,14 @@ def write_files(path: Path, episodes: list[Episode]) -> None:
                           episode.strokes]
                          for number, episode in enumerate(episodes, start=1))
     values = quartiles(episodes)
+    totals = [len(episodes), sum(episode.flashes for episode in episodes),
+              sum(episode.strokes for episode in episodes)]
     with quartiles_path(path).open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
         writer.writerow(QUARTILE_COLUMNS)
-        writer.writerow([len(episodes), *(f"{value:.2f}" for value in values),
+        writer.writerow([*totals, *(f"{value:.2f}" for value in values),
                          *quarter_counts(episodes, values)]
-                        if values else [0, *[""] * (len(QUARTILE_COLUMNS) - 1)])
+                        if values else [*totals, *[""] * (len(QUARTILE_COLUMNS) - len(totals))])
 
 
 def main(argv: list[str] | None = None) -> int:
