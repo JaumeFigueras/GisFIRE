@@ -223,7 +223,7 @@ __marimo__/
 PROMPTS.md
 CLAUDE.md
 TODO.md
-plans/
+plans
 .env
 .idea/
 .gitignore

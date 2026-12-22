@@ -43,7 +43,7 @@ Algorithm tests
 ``test/algorithms/`` needs no database. Its tests also run with the QGIS virtual
 environment, whose numpy is older than the project's, since the plugins will run the
 same code: ``make test-algorithms-qgis`` (see :doc:`algorithms`). Coverage covers
-``gisfire_algorithms`` as well as ``src``.
+``gisfire_algorithms`` and ``gisfire_experiments`` as well as ``src``.
 
 A thunderstorm application is tested against real data too, on two days, both in the
 repository.
