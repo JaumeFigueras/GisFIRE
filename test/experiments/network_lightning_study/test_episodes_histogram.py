@@ -105,6 +105,16 @@ def test_the_text_is_in_nimbus_sans():
     assert ax.xaxis.label.get_fontname() == "Nimbus Sans"
 
 
+def test_without_the_font_it_warns_and_still_draws(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(histogram, "FONT", "No Such Font")
+    source = tmp_path / "episodes.csv"
+    episodes([1, 10, 100, 1000]).to_csv(source, index=False)
+    with caplog.at_level(logging.WARNING):
+        assert histogram.main([str(source)]) == 0
+    assert "No Such Font is not installed" in caplog.text
+    assert (tmp_path / "episodes_histogram_en.png").exists()
+
+
 def test_the_png_is_12_by_7_cm_at_600_dpi(tmp_path):
     source = tmp_path / "catalunya-100.csv"
     episodes([100, 250, 800, 14661]).to_csv(source, index=False)

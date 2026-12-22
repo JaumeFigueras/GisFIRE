@@ -141,6 +141,13 @@ def test_the_files_with_no_episode(tmp_path):
         study.QUARTILE_COLUMNS, ["0", "0", "0", *[""] * 9]]
 
 
+def test_missing_database_settings_are_reported(tmp_path, monkeypatch, caplog):
+    monkeypatch.delenv("GISFIRE_DB_NAME", raising=False)
+    assert run([], tmp_path / "x.csv") == 1
+    assert "No database name given" in caplog.text
+    assert not (tmp_path / "x.csv").exists()
+
+
 # --- a day of MeteoCat strokes ---------------------------------------------------------
 
 DAY = datetime.datetime(2020, 7, 13, tzinfo=UTC)
@@ -321,6 +328,24 @@ def test_the_end_of_the_data_is_reported(database, tmp_path, caplog):
         "2020-07-14T03:00:00.000+00:00"]
     assert "The data end before the episode that started at 2020-07-14T03:00:00.000+00:00" in \
         caplog.text
+
+
+def test_no_episode_running_at_the_start_leaves_none_out(database, tmp_path, caplog):
+    """From 02:00, read from 01:00: A ended at 00:15, so B is the first episode read."""
+    engine, arguments = database
+    path = tmp_path / "meteocat.csv"
+    with caplog.at_level(logging.INFO):
+        assert run(arguments, path, start=at(2)) == 0
+    assert [row["start"][11:16] for row in csv.DictReader(path.open())] == ["06:00", "23:30"]
+    assert "The episode running at --from" not in caplog.text
+
+
+def test_a_file_that_cannot_be_written_is_reported(database, tmp_path, caplog):
+    """The CSV's folder is a file."""
+    engine, arguments = database
+    (tmp_path / "taken").write_text("")
+    assert run(arguments, tmp_path / "taken" / "x.csv") == 1
+    assert f"Cannot write {tmp_path / 'taken'}" in caplog.text
 
 
 def test_a_missing_region_is_reported(database, tmp_path, caplog):
