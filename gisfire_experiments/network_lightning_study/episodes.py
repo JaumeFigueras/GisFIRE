@@ -8,9 +8,9 @@
         --provider FMI --from 2018-01-01 --to 2019-01-01 --gap 5 --csv fmi_2018.csv
 
 Computes the episodes of rule 1 of :doc:`/algorithms/thunderstorm_rules`, counts
-the flashes and strokes of each, and writes two CSV files: one row per episode in
-``--csv``, and the quartiles of the episodes' flashes beside it. Nothing is
-written to the database.
+the flashes and strokes of each, and writes three CSV files: one row per episode in
+``--csv``, and beside it the quartiles of the episodes' flashes and the days with
+episodes and the flashes of each month. Nothing is written to the database.
 
 Command line
 ------------
@@ -25,10 +25,10 @@ Command line
     G, in hours: the silence of the zone that ends an episode. Required, since the
     rules leave its value to a study.
 ``--min-flashes``
-    Leave out of both files the episodes with fewer zone flashes (default
+    Leave out of every file the episodes with fewer zone flashes (default
     :data:`MIN_FLASHES`, 100).
 ``--csv``
-    The episodes file; the quartiles file goes beside it (see `The files`_).
+    The episodes file; the quartiles and months files go beside it (see `The files`_).
 
 Database settings come from the environment (``.env``, see :mod:`src.settings`);
 every one of them can be overridden with a command-line argument (``--db-host``,
@@ -79,8 +79,21 @@ after year, say) therefore give every episode once, and whole. If the data end
 before the last episode could close, it ends at its last flash and the log warns.
 
 Episodes with fewer than ``--min-flashes`` zone flashes (default 100) are left out
-of both files; they still count as episodes for the rule, so they still separate
+of every file; they still count as episodes for the rule, so they still separate
 the episodes on either side of them.
+
+The days with episodes
+----------------------
+
+A day has an episode when a kept episode covers any part of it, from its first zone
+flash to its last: an episode from 23:00 to 01:00 gives two days, and a day of several
+episodes counts once (with G under 24 h, these are the days with a zone flash of a kept
+episode). The days of an episode followed past ``--to`` all count.
+
+The days are **local**, on one clock per network (:data:`TIME_ZONES`): Europe/Helsinki
+for FMI, Europe/Madrid for MeteoCat and America/Anchorage for USWFS, the Aleutians
+included, daylight saving time and all. Only the days are: the instants of the episodes
+file stay in UTC. Two consecutive runs may both count the day their periods meet on.
 
 The files
 ---------
@@ -89,17 +102,27 @@ The files
 ``start`` and ``end`` (its first and last zone flashes, UTC, ISO 8601),
 ``duration_s``, ``flashes`` and ``strokes``.
 
-``<stem>_quartiles.csv`` beside it: one row, the number of kept ``episodes``, the sums of
-their flashes and strokes (``flashes_total``, ``strokes_total``), the minimum, quartiles
-and maximum of their flashes (``flashes_min``, ``flashes_q1``, ``flashes_median``,
-``flashes_q3``, ``flashes_max``), with NumPy's default method (linear interpolation,
-Hyndman & Fan's type 7), and how many episodes each quarter holds: ``episodes_to_q1``
-(flashes ≤ Q1), ``episodes_q1_to_median`` (Q1 < flashes ≤ median),
-``episodes_median_to_q3`` (median < flashes ≤ Q3) and ``episodes_q3_to_max``
-(flashes > Q3). An episode on a quartile is in the lower quarter. Each quarter holds
-about a quarter of the episodes by construction; the counts differ when the number of
-episodes is not a multiple of 4, or when episodes tie at a quartile. When no episode is
-kept, the first three are 0 and the rest empty.
+``<stem>_quartiles.csv`` beside it: one row, the number of kept ``episodes``, the sums
+of their flashes and strokes (``flashes_total``, ``strokes_total``), the ``days`` with
+an episode (see `The days with episodes`_), the minimum, quartiles and maximum of their
+flashes (``flashes_min``, ``flashes_q1``, ``flashes_median``, ``flashes_q3``,
+``flashes_max``), with NumPy's default method (linear interpolation, Hyndman & Fan's
+type 7), and how many episodes each quarter holds: ``episodes_to_q1`` (flashes ≤ Q1),
+``episodes_q1_to_median`` (Q1 < flashes ≤ median), ``episodes_median_to_q3`` (median <
+flashes ≤ Q3) and ``episodes_q3_to_max`` (flashes > Q3). An episode on a quartile is in
+the lower quarter. Each quarter holds about a quarter of the episodes by construction;
+the counts differ when the number of episodes is not a multiple of 4, or when episodes
+tie at a quartile. When no episode is kept, the first four are 0 and the rest empty.
+
+``<stem>_months.csv`` beside it: always 12 rows, one per ``month`` of the year (1 to 12),
+with its ``days`` with an episode, added up over all the years of the run, and
+``days_pct``, their percentage of all the days with an episode; and its ``flashes``, the
+zone flashes of the kept episodes, added up the same way, and ``flashes_pct``, their
+percentage of ``flashes_total``. Each flash counts in the month of its own time, on the
+days' local clock, so an episode over the end of a month is shared between two. The
+percentages have 2 decimals (rounded one by one, so they can add up to 99.99 or 100.01)
+and are empty when no episode is kept. A run that does not cover whole years holds some
+months more times than others, which shows in both percentages.
 
 All the strokes of the period are held in memory: a year at a time is the natural
 run. While they are read, the progress is shown in hours of the period read
@@ -123,8 +146,18 @@ The first rows of ``fmi_2018.csv``::
 
 and ``fmi_2018_quartiles.csv``::
 
-    episodes,flashes_total,strokes_total,flashes_min,flashes_q1,flashes_median,flashes_q3,flashes_max,episodes_to_q1,episodes_q1_to_median,episodes_median_to_q3,episodes_q3_to_max
-    38,150796,272828,110.00,180.75,619.50,2425.00,68377.00,10,9,9,10
+    episodes,flashes_total,strokes_total,days,flashes_min,flashes_q1,flashes_median,flashes_q3,flashes_max,episodes_to_q1,episodes_q1_to_median,episodes_median_to_q3,episodes_q3_to_max
+    38,150796,272828,71,110.00,180.75,619.50,2425.00,68377.00,10,9,9,10
+
+and the rows of ``fmi_2018_months.csv`` that are not 0::
+
+    month,days,days_pct,flashes,flashes_pct
+    4,2,2.82,126,0.08
+    5,6,8.45,5360,3.55
+    6,9,12.68,13383,8.87
+    7,21,29.58,47909,31.77
+    8,17,23.94,76010,50.41
+    9,16,22.54,8008,5.31
 
 The largest episode, 2018-08-01 06:56 to 08-06 18:03 UTC, holds 68 377 zone
 flashes over five and a half days: with G = 5 h the zone was never silent for
@@ -140,11 +173,15 @@ import logging
 import math
 import os
 import sys
+import zoneinfo
 
+from collections import Counter
 from dataclasses import dataclass
+from dataclasses import field
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import shapely
 
 from sqlalchemy import Connection
@@ -167,10 +204,20 @@ from src.apps.thunderstorms.zones import REGIONS
 from src.apps.thunderstorms.zones import in_zone
 from src.apps.thunderstorms.zones import read_region
 from src.apps.thunderstorms.zones import zone_stroke_counts
+from src.providers import alaska_uswfs
+from src.providers import catalonia_meteocat
+from src.providers import finland_fmi
 
 UTC = datetime.timezone.utc
 
-#: Episodes with fewer zone flashes are left out of both files, unless
+#: The clock each network's days are counted on, by the name given to ``--provider``.
+TIME_ZONES = {
+    finland_fmi.PROVIDER_NAME: zoneinfo.ZoneInfo("Europe/Helsinki"),
+    catalonia_meteocat.PROVIDER_NAME: zoneinfo.ZoneInfo("Europe/Madrid"),
+    alaska_uswfs.PROVIDER_NAME: zoneinfo.ZoneInfo("America/Anchorage"),
+}
+
+#: Episodes with fewer zone flashes are left out of every file, unless
 #: ``--min-flashes`` says otherwise.
 MIN_FLASHES = 100
 
@@ -191,20 +238,24 @@ SELECT EXISTS (SELECT 1 FROM lightning WHERE data_provider_id = :provider_id AND
 EPISODE_COLUMNS = ["episode", "start", "end", "duration_s", "flashes", "strokes"]
 
 #: The quartiles file's columns.
-QUARTILE_COLUMNS = ["episodes", "flashes_total", "strokes_total", "flashes_min", "flashes_q1",
-                    "flashes_median", "flashes_q3", "flashes_max", "episodes_to_q1",
+QUARTILE_COLUMNS = ["episodes", "flashes_total", "strokes_total", "days", "flashes_min",
+                    "flashes_q1", "flashes_median", "flashes_q3", "flashes_max", "episodes_to_q1",
                     "episodes_q1_to_median", "episodes_median_to_q3", "episodes_q3_to_max"]
+
+#: The months file's columns.
+MONTH_COLUMNS = ["month", "days", "days_pct", "flashes", "flashes_pct"]
 
 
 @dataclass(frozen=True)
 class Episode:
     """One episode: its first and last zone flashes (seconds since the epoch), its zone
-    flashes and their strokes inside the zone."""
+    flashes and their strokes inside the zone, and its zone flashes' times."""
 
     start_s: float
     end_s: float
     flashes: int
     strokes: int
+    times: np.ndarray = field(default_factory=lambda: np.empty(0), repr=False, compare=False)
 
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
@@ -227,7 +278,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
                         help=f"leave out the episodes with fewer zone flashes "
                              f"(default: {MIN_FLASHES})")
     parser.add_argument("--csv", required=True, type=Path, metavar="FILE",
-                        help="the episodes file; the quartiles go to FILE's stem + _quartiles")
+                        help="the episodes file; the quartiles and the months go to FILE's stem "
+                             "+ _quartiles and + _months")
     parser.add_argument("--log-level", default=os.getenv("GISFIRE_LOG_LEVEL", "INFO"),
                         choices=["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"],
                         help="verbosity (env: GISFIRE_LOG_LEVEL, default INFO)")
@@ -294,7 +346,8 @@ def zone_flashes(strokes: Strokes, inside: np.ndarray) -> tuple[np.ndarray, np.n
 def find_episodes(times: np.ndarray, zone_strokes: np.ndarray, gap_s: float) -> list[Episode]:
     """The episodes of rule 1: the zone flashes cut wherever two are more than ``gap_s`` apart."""
     return [Episode(start_s=float(times[piece.start]), end_s=float(times[piece.stop - 1]),
-                    flashes=piece.stop - piece.start, strokes=int(zone_strokes[piece].sum()))
+                    flashes=piece.stop - piece.start, strokes=int(zone_strokes[piece].sum()),
+                    times=times[piece])
             for piece in split_at_gaps(times, gap_s)]
 
 
@@ -386,13 +439,48 @@ def quarter_counts(episodes: list[Episode], values: list[float]) -> list[int]:
     return np.bincount(np.searchsorted(values[1:4], flashes, side="left"), minlength=4).tolist()
 
 
+def episode_days(episodes: list[Episode], time_zone: datetime.tzinfo) -> set[datetime.date]:
+    """The days of ``time_zone`` that the episodes cover, each from its first zone flash's
+    day to its last's."""
+    days = set()
+    for episode in episodes:
+        first, last = (datetime.datetime.fromtimestamp(seconds, time_zone).date()
+                       for seconds in (episode.start_s, episode.end_s))
+        days.update(first + datetime.timedelta(days=n) for n in range((last - first).days + 1))
+    return days
+
+
+def month_flashes(episodes: list[Episode], time_zone: datetime.tzinfo) -> list[int]:
+    """The episodes' zone flashes in each month of the year, January first, over all the
+    years: each flash in the month of its own time on ``time_zone``'s clock."""
+    times = np.concatenate([np.empty(0), *(episode.times for episode in episodes)])
+    months = pd.to_datetime(times, unit="s", utc=True).tz_convert(time_zone).month
+    return np.bincount(months, minlength=13)[1:].tolist()
+
+
+def month_rows(days: set[datetime.date], flashes: list[int]) -> list[list]:
+    """The months file's 12 rows: each month's days, over all the years, and their
+    percentage of all the days, and the same of the 12 months' ``flashes``."""
+    counts = Counter(day.month for day in days)
+    total = sum(flashes)
+    return [[month, counts[month], f"{100 * counts[month] / len(days):.2f}" if days else "",
+             count, f"{100 * count / total:.2f}" if total else ""]
+            for month, count in enumerate(flashes, start=1)]
+
+
 def quartiles_path(path: Path) -> Path:
     """``episodes.csv`` → ``episodes_quartiles.csv``, beside it."""
     return path.with_name(f"{path.stem}_quartiles{path.suffix}")
 
 
-def write_files(path: Path, episodes: list[Episode]) -> None:
-    """The episodes file and, beside it, the quartiles file."""
+def months_path(path: Path) -> Path:
+    """``episodes.csv`` → ``episodes_months.csv``, beside it."""
+    return path.with_name(f"{path.stem}_months{path.suffix}")
+
+
+def write_files(path: Path, episodes: list[Episode], time_zone: datetime.tzinfo) -> None:
+    """The episodes file and, beside it, the quartiles file and the months file, whose days
+    and months are those of ``time_zone``."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
@@ -402,14 +490,19 @@ def write_files(path: Path, episodes: list[Episode]) -> None:
                           episode.strokes]
                          for number, episode in enumerate(episodes, start=1))
     values = quartiles(episodes)
+    days = episode_days(episodes, time_zone)
     totals = [len(episodes), sum(episode.flashes for episode in episodes),
-              sum(episode.strokes for episode in episodes)]
+              sum(episode.strokes for episode in episodes), len(days)]
     with quartiles_path(path).open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file)
         writer.writerow(QUARTILE_COLUMNS)
         writer.writerow([*totals, *(f"{value:.2f}" for value in values),
                          *quarter_counts(episodes, values)]
                         if values else [*totals, *[""] * (len(QUARTILE_COLUMNS) - len(totals))])
+    with months_path(path).open("w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+        writer.writerow(MONTH_COLUMNS)
+        writer.writerows(month_rows(days, month_flashes(episodes, time_zone)))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -442,11 +535,11 @@ def main(argv: list[str] | None = None) -> int:
     logger.info("%d episode(s) start in the period: %d kept, %d with fewer than %d zone flashes "
                 "left out", len(episodes), len(kept), len(episodes) - len(kept), args.min_flashes)
     try:
-        write_files(args.csv, kept)
+        write_files(args.csv, kept, TIME_ZONES[args.provider])
     except OSError as error:
         logger.error("Cannot write %s: %s", error.filename, error)
         return 1
-    logger.info("Wrote %s and %s", args.csv, quartiles_path(args.csv))
+    logger.info("Wrote %s, %s and %s", args.csv, quartiles_path(args.csv), months_path(args.csv))
     return 0
 
 

@@ -30,13 +30,19 @@ built.
 
 :doc:`experiments/lightning_episodes`
     The episodes of rule 1 over a period, with the flashes and strokes of each and their
-    totals, the quartiles of the episodes' flashes and the episodes in each quarter: the
-    tool to set *G* with and to size the episodes of each network. Read-only.
+    totals, the quartiles of the episodes' flashes, the episodes in each quarter and the
+    days with episodes and the flashes, in all and by month: the tool to set *G* with and to size the
+    episodes of each network. Read-only.
 
 :doc:`experiments/episodes_histogram`
     The histogram of those episodes' flashes: Sturges's number of bins, equally wide on
     a logarithmic axis; a PNG, 12 cm wide at 600 dpi, in English or Catalan. Reads the
     episodes file only.
+
+:doc:`experiments/episodes_months_chart`
+    The bar graph of the days with episodes and the flashes by month of the year, in
+    percentage; a PNG, 12 cm wide at 600 dpi, in Catalan or English. Reads the months file
+    only.
 
 .. toctree::
    :maxdepth: 1
@@ -44,6 +50,7 @@ built.
 
    experiments/lightning_episodes
    experiments/episodes_histogram
+   experiments/episodes_months_chart
 
 Thunderstorm experiments
 ------------------------

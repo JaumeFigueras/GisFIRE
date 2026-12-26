@@ -5,6 +5,7 @@
 import csv
 import datetime
 import logging
+import zoneinfo
 
 import numpy as np
 import pytest
@@ -19,6 +20,8 @@ from src.data_model import Base
 from src.providers import catalonia_meteocat
 
 UTC = datetime.timezone.utc
+
+MADRID = zoneinfo.ZoneInfo("Europe/Madrid")
 
 HOUR = 3600.0
 
@@ -59,6 +62,8 @@ def test_episodes_are_cut_at_gaps_longer_than_g():
     episodes = study.find_episodes(times, np.array([1, 2, 3, 4, 5]), HOUR)
     # 0.5 to 1.5 h is exactly G and does not cut; 1.5 to 3 h does.
     assert episodes == [Episode(0.0, 1.5 * HOUR, 3, 6), Episode(3.0 * HOUR, 3.1 * HOUR, 2, 9)]
+    assert [episode.times.tolist() for episode in episodes] == [
+        [0.0, 0.5 * HOUR, 1.5 * HOUR], [3.0 * HOUR, 3.1 * HOUR]]
 
 
 def test_an_episode_is_followed_while_it_starts_in_the_period_and_may_still_run():
@@ -94,6 +99,58 @@ def test_every_network_has_a_region():
     assert set(study.REGIONS) == set(study.READERS)
 
 
+def test_every_network_has_a_time_zone():
+    assert {provider: zone.key for provider, zone in study.TIME_ZONES.items()} == {
+        "FMI": "Europe/Helsinki", "MeteoCat": "Europe/Madrid", "USWFS": "America/Anchorage"}
+    assert set(study.TIME_ZONES) == set(study.READERS)
+
+
+def episode(start: str, end: str) -> Episode:
+    """An episode between two UTC instants, ``2020-07-31T21:30``."""
+    return Episode(*(datetime.datetime.fromisoformat(at).replace(tzinfo=UTC).timestamp()
+                     for at in (start, end)), 100, 100)
+
+
+def test_the_days_are_local():
+    """23:30 to 00:30 in Madrid: two days of two months, where UTC has one."""
+    episodes = [episode("2020-07-31T21:30", "2020-07-31T22:30")]
+    assert study.episode_days(episodes, MADRID) == {datetime.date(2020, 7, 31),
+                                                    datetime.date(2020, 8, 1)}
+    assert study.episode_days(episodes, UTC) == {datetime.date(2020, 7, 31)}
+
+
+def test_a_day_counts_once_and_an_episode_counts_all_its_days():
+    episodes = [episode("2020-07-13T06:00", "2020-07-13T07:00"),
+                episode("2020-07-13T15:00", "2020-07-16T01:00")]
+    assert study.episode_days(episodes, MADRID) == {datetime.date(2020, 7, day)
+                                                    for day in (13, 14, 15, 16)}
+    assert study.episode_days([], MADRID) == set()
+
+
+def test_the_months_add_up_the_years():
+    """Two July days in 2020, one in 2021 and one January day: 3 of 4 and 1 of 4; and 8
+    flashes, 7 of them in July."""
+    days = {datetime.date(2020, 7, 1), datetime.date(2020, 7, 2), datetime.date(2021, 7, 1),
+            datetime.date(2021, 1, 5)}
+    assert study.month_rows(days, [1, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0]) == [
+        [1, 1, "25.00", 1, "12.50"], *([month, 0, "0.00", 0, "0.00"] for month in range(2, 7)),
+        [7, 3, "75.00", 7, "87.50"], *([month, 0, "0.00", 0, "0.00"] for month in range(8, 13))]
+    assert study.month_rows(set(), [0] * 12) == [[month, 0, "", 0, ""] for month in range(1, 13)]
+
+
+def test_a_flash_counts_in_the_local_month_of_its_own_time():
+    """An episode over midnight of 31 July in Madrid (22:00 UTC): 2 flashes in July, the
+    last a millisecond before it, and 1 in August; and one flash of another year's July."""
+    midnight = datetime.datetime(2020, 7, 31, 22, tzinfo=UTC).timestamp()
+    crossing = np.array([midnight - HOUR, midnight - 0.001, midnight])
+    other = np.array([datetime.datetime(2021, 7, 1, tzinfo=UTC).timestamp()])
+    episodes = [Episode(times[0], times[-1], len(times), len(times), times)
+                for times in (crossing, other)]
+    assert study.month_flashes(episodes, MADRID) == [0, 0, 0, 0, 0, 0, 3, 1, 0, 0, 0, 0]
+    assert study.month_flashes(episodes, UTC) == [0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0]
+    assert study.month_flashes([], MADRID) == [0] * 12
+
+
 def test_the_quartiles_use_numpys_default_interpolation():
     """Flashes 100, 200, 300, 1000: type 7 puts Q1 at 175 and Q3 at 475."""
     episodes = [Episode(0.0, 1.0, flashes, 0) for flashes in (300, 100, 1000, 200)]
@@ -117,28 +174,39 @@ def test_an_episode_on_a_quartile_is_in_the_lower_quarter():
 def test_the_files(tmp_path):
     path = tmp_path / "out" / "fmi_2018.csv"
     day = datetime.datetime(2018, 7, 3, tzinfo=UTC).timestamp()
-    study.write_files(path, [Episode(day + 6 * HOUR, day + 7.5 * HOUR + 0.25, 120, 300),
-                             Episode(day + 20 * HOUR, day + 21 * HOUR, 101, 150)])
+    study.write_files(path, [
+        Episode(day + 6 * HOUR, day + 7.5 * HOUR + 0.25, 120, 300, np.full(120, day + 6 * HOUR)),
+        Episode(day + 20 * HOUR, day + 22.5 * HOUR, 101, 150, np.full(101, day + 21 * HOUR))],
+        MADRID)
     assert list(csv.reader(path.open())) == [
         study.EPISODE_COLUMNS,
         ["1", "2018-07-03T06:00:00.000+00:00", "2018-07-03T07:30:00.250+00:00", "5400.250",
          "120", "300"],
-        ["2", "2018-07-03T20:00:00.000+00:00", "2018-07-03T21:00:00.000+00:00", "3600.000",
+        ["2", "2018-07-03T20:00:00.000+00:00", "2018-07-03T22:30:00.000+00:00", "9000.000",
          "101", "150"]]
     assert study.quartiles_path(path) == tmp_path / "out" / "fmi_2018_quartiles.csv"
-    assert study.QUARTILE_COLUMNS[:4] == ["episodes", "flashes_total", "strokes_total",
+    assert study.QUARTILE_COLUMNS[:5] == ["episodes", "flashes_total", "strokes_total", "days",
                                           "flashes_min"]
     assert list(csv.reader(study.quartiles_path(path).open())) == [
         study.QUARTILE_COLUMNS,
-        ["2", "221", "450", "101.00", "105.75", "110.50", "115.25", "120.00", "1", "0", "0", "1"]]
+        ["2", "221", "450", "2", "101.00", "105.75", "110.50", "115.25", "120.00", "1", "0", "0",
+         "1"]]
+    assert study.months_path(path) == tmp_path / "out" / "fmi_2018_months.csv"
+    assert list(csv.reader(study.months_path(path).open())) == [
+        ["month", "days", "days_pct", "flashes", "flashes_pct"],
+        *([str(month), *(["2", "100.00", "221", "100.00"] if month == 7
+                         else ["0", "0.00", "0", "0.00"])]
+          for month in range(1, 13))]
 
 
 def test_the_files_with_no_episode(tmp_path):
     path = tmp_path / "none.csv"
-    study.write_files(path, [])
+    study.write_files(path, [], MADRID)
     assert list(csv.reader(path.open())) == [study.EPISODE_COLUMNS]
     assert list(csv.reader(study.quartiles_path(path).open())) == [
-        study.QUARTILE_COLUMNS, ["0", "0", "0", *[""] * 9]]
+        study.QUARTILE_COLUMNS, ["0", "0", "0", "0", *[""] * 9]]
+    assert list(csv.reader(study.months_path(path).open())) == [
+        study.MONTH_COLUMNS, *([str(month), "0", "", "0", ""] for month in range(1, 13))]
 
 
 def test_missing_database_settings_are_reported(tmp_path, monkeypatch, caplog):
@@ -286,7 +354,9 @@ def test_the_episodes_of_a_day(database, tmp_path, caplog):
          "3", "6"]]
     assert list(csv.reader(study.quartiles_path(path).open())) == [
         study.QUARTILE_COLUMNS,
-        ["2", "8", "15", "3.00", "3.50", "4.00", "4.50", "5.00", "1", "0", "0", "1"]]
+        ["2", "8", "15", "2", "3.00", "3.50", "4.00", "4.50", "5.00", "1", "0", "0", "1"]]
+    assert list(csv.reader(study.months_path(path).open()))[7] == [
+        "7", "2", "100.00", "8", "100.00"]
     # The read from --from - G (23:00) to --to: 25 hours, logged as a line since the
     # output is not a terminal.
     assert "Hours read: 25/25 (100%)" in caplog.text
@@ -338,6 +408,15 @@ def test_no_episode_running_at_the_start_leaves_none_out(database, tmp_path, cap
         assert run(arguments, path, start=at(2)) == 0
     assert [row["start"][11:16] for row in csv.DictReader(path.open())] == ["06:00", "23:30"]
     assert "The episode running at --from" not in caplog.text
+
+
+def test_the_months_are_on_the_network_s_own_clock(database, tmp_path):
+    """D alone, 23:30 to 01:10 UTC: two days in UTC, one in Madrid (01:30 to 03:10)."""
+    engine, arguments = database
+    path = tmp_path / "meteocat.csv"
+    assert run(arguments, path, start=at(7)) == 0
+    assert list(csv.reader(study.months_path(path).open()))[7] == [
+        "7", "1", "100.00", "3", "100.00"]
 
 
 def test_a_file_that_cannot_be_written_is_reported(database, tmp_path, caplog):
